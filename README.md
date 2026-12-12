@@ -1,96 +1,43 @@
-# KiraOS `v0.1.0-alpha`
+# KiraOS
 
-[![KiraOS CI](https://github.com/ReetuBaj/KiraOS/actions/workflows/kiraos-ci.yml/badge.svg)](https://github.com/ReetuBaj/KiraOS/actions/workflows/kiraos-ci.yml)
-[![Bootable UEFI ISO](https://github.com/ReetuBaj/KiraOS/actions/workflows/build-iso.yml/badge.svg)](https://github.com/ReetuBaj/KiraOS/actions/workflows/build-iso.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C11 Pure Userland](https://img.shields.io/badge/Userland-6%20Pure%20C11%20Binaries%20(1.777%20MiB)-green.svg)](#architecture--footprint)
+KiraOS is an independent, lightweight desktop operating system written in ISO C11 with a fast, modular desktop shell. It is designed to run smoothly on everyday and older hardware (such as dual-core CPUs, 8 GB RAM, integrated Intel HD Graphics, HDDs and SSDs) while unlocking hardware-accelerated virtualization on modern multi-core machines.
 
-**KiraOS** is a lightweight, security-hardened Linux-kernel userland, Aluminium-glass compositor, universal 6-OS runtime, and local AI daemon written in **strict ISO C11** (`-O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong -Wall -Wextra -Werror`, zero C++/Rust/Python runtime dependencies in core userland). All six core binaries compile to **`1.777 MiB`** (`1,863,408 B`) combined (hard budget cap: `4.000 MiB`).
+## Core Design Principles
 
-![KiraOS Desktop Preview](docs/screenshots/kiraos_v0.1.0-alpha_shell_w28_final_1920x1080.png)
+- **One Unified Adaptive OS:**
+  - **Standard Mode (Default — Legacy & Everyday Hardware):** Boots fast with low idle memory usage (~150–300 MB target) on 64-bit x86_64 PCs (including Intel Pentium G3240 / Celeron-class dual-core CPUs with integrated graphics and HDD/SSD) with 32-bit application compatibility. Runs Linux native apps, lightweight Windows compatibility (Wine/OpenGL/DX9–11), Android apps, and web apps without heavy OS bloat.
+  - **KiraVM Module (Auto-Enabled on Modern Hardware):** On CPUs with Intel VT-x/AMD-V + IOMMU/VFIO and sufficient RAM/GPU, KiraOS exposes an optional built-in KVM/QEMU virtual machine manager to boot full Windows, Linux, or Android disks directly.
+- **Fast, Clean, Multi-Theme UI:** Light mode, Dark mode, Auto (day/night), and customizable color accents. Built to stay responsive at 60+ FPS even on integrated graphics—no heavy background blur lag or clutter.
+- **Privacy-First Diagnostics:** Zero silent background tracking or user profiling. Crash dumps and performance diagnostics remain 100% local by default; anonymized crash reports are sent only when the user explicitly opts in after reviewing them.
+- **Contributor-Grade Engineering:** Clean, single-responsibility modules with no artificial binary-size gimmicks, no hardcoded demo apps, and no internal ticket/wave jargon in source files.
 
-## Documentation & AI Agent Guides
+## Project Structure
 
-New to KiraOS? Start here instead of reading raw C source files:
+- `src/init/` — System init daemon and service supervisor (`kira-init`)
+- `src/ctl/` — System administration CLI (`kira-ctl`)
+- `src/pkg/` — Package manager (`kira-pkg`)
+- `src/runtime/` — Cross-platform application runtime & sandbox (`kira-run`)
+- `src/compositor/` — Framebuffer & Wayland compositor (`kira-compositor`)
+- `src/ai/` — Local assistant engine (`kira-ai`)
+- `shell/` — Desktop shell UI (Menu Bar, Dock, Window Manager, Files, Terminal, System Monitor, Settings, App Hub)
+- `tests/` — Automated unit, integration, and QA test suites
+- `scripts/` — Build, security check, and UEFI ISO packaging scripts
 
-| Guide | Purpose |
-| :--- | :--- |
-| **[Developer Guide](docs/DEVELOPER_GUIDE.md)** | How the 6 binaries work, adding modules, testing, debugging, and GCC 15 pitfalls |
-| **[Architecture Blueprint](docs/architecture/ARCHITECTURE.md)** | Complete 6-binary system stack, IPC bus, security boundaries, and Wave 41–42 subsystems |
-| **[PC Install & Gaming Guide](docs/INSTALL_AND_GAMING_GUIDE.md)** | Download Bootable UEFI ISO, safe VM test drive, Live USB boot, Steam/Proton & Waydroid gaming |
-| **[QEMU & Live ISO Guide](docs/guides/QEMU_AND_LIVE_ISO.md)** | Building and booting `KiraOS-v0.1.0-alpha-x86_64-uefi.iso` locally |
-| **[Contributing Guide](CONTRIBUTING.md)** | Coding standards, PR checklist, and clean-room rules |
-| **[AGENTS.md](AGENTS.md)** / **[GEMINI.md](GEMINI.md)** / **[CLAUDE.md](CLAUDE.md)** | Zero-re-explanation onboarding guides for AI coding agents (Gemini, Claude, Codex, Cursor, Copilot) |
-| **[`.agents/skills/`](.agents/skills/)** | Bundled reusable AI engineering skills (`kiraos-development`, `kiraos-gstack-engineering`) |
+## Quick Start (Build & Test)
 
-## 60-Second Quickstart
-
-**Prerequisites:** `gcc` (GCC 12–15), `make`, `python3` (plus `nodejs` for `shell/` JS checks and `cpio` for initramfs checks).
+Requires GCC (C11), GNU Make, and Node.js (for shell bridge & checks):
 
 ```bash
-git clone https://github.com/ReetuBaj/KiraOS.git
-cd KiraOS
+# Build all C11 system daemons
+make all
 
-make clean && make -j$(nproc) all   # Build all 6 C11 binaries (0 warnings under -Werror)
-make size                           # Verify ELF footprint (1.777 MiB <= 4.000 MiB cap)
-bash scripts/kira-security-gate.sh  # Run Security Gate (214/214 PASS)
-timeout 220 make qa                 # Run full QA harness (470/470 PASS)
-make bench                          # Run micro-benchmarks (6/6 PASS, ~649 ms)
+# Run the automated test suite
+make qa
+
+# Run security verification checks
+bash scripts/kira-security-gate.sh
 ```
 
-## Architecture & Footprint
+## Contributing
 
-KiraOS replaces heavy desktop/systemd stacks with **six minimal pure-C11 daemons/tools** organized by subsystem:
-
-| Binary | Role | Subsystem Source | Verified Size |
-| :--- | :--- | :--- | :--- |
-| `build/kira-init` | PID-1 supervisor, cgroups v2, PSI/MGLRU, trust chain, net policy, rescue | `src/init/` | `266,192 B` |
-| `build/kira-run` | Universal 6-OS dispatcher (`ELF64`, `PE32+`, `Mach-O`/`dyld4`, `APK`/`ART16K`, `IPA`, `MicroVM`) | `src/runtime/` | `420,216 B` |
-| `build/kira-pkg` | Transactional A/B package manager (`txpkg`, Ed25519, SHA-256, CAS, fs-verity) | `src/pkg/` | `236,744 B` |
-| `build/kira-ai` | Local GGUF v3, KiraMCP v2, `CapGate`, `StreamUX`, `GraphBM25`, `BitPack158` (`libc` + `libm` only) | `src/ai/` | `366,184 B` |
-| `build/kira-compositor` | DRM/KMS + Wayland compositor, SDF typography, Aluminium-glass shell, PipeWire/ALSA | `src/compositor/` | `275,600 B` |
-| `build/kira-ctl` | Live CLI control plane, `w41-status`, W^X/sysctl audit, Vulkan probe, `apple-audit`, OTA | `src/ctl/` | `298,472 B` |
-
-## Repository Layout
-
-```text
-├── AGENTS.md / GEMINI.md / CLAUDE.md   # AI agent onboarding & invariants
-├── .agents/skills/                     # Reusable AI engineering skills
-├── src/
-│   ├── init/             # PID-1 supervisor, cgroups, PSI, boot, storage, net
-│   ├── runtime/
-│   │   ├── abi/          # Cross-OS ABI namespaces & Mach/SEH/POSIX fault bridge
-│   │   ├── apple/        # Clean-room Mach-O, dyld4 fixups, plist, .app/.dmg/.ipa, Metal-VK
-│   │   ├── win32/        # PE32+, Wine/Proton, DXVK, registry, gamemode
-│   │   ├── android/      # APK/DEX, binder, Waydroid/ART 16 KiB verifier
-│   │   ├── io/           # io_uring/epoll netpipe & PipeWire SPA quantum
-│   │   ├── vm/           # ChromeOS-style MicroVM, TPM2 anti-rollback, balloon
-│   │   ├── gpu/          # Vulkan ICD selection, SPIR-V, pipeline cache
-│   │   └── core/         # Universal dispatcher, Landlock, seccomp-BPF, portals
-│   ├── pkg/              # Atomic A/B package store, TLS/QUIC/SSH/X.509/FIDO2
-│   ├── ai/               # GGUF v3, KiraMCP v2, CapGate, StreamUX, GraphBM25, BitPack158
-│   ├── compositor/       # DRM/KMS, Wayland, SDF renderer, AluminiumShell, FolioPin
-│   ├── ctl/              # CLI control plane, telemetry, hardware/apple audits
-│   └── common/           # Shared C11 primitives (crypto, Ed25519, IPC, UTF-8)
-├── include/              # C11 public headers
-├── tests/                # Subsystem-organized C11 unit & integration test suites
-├── shell/                # 1920x1080 HiDPI desktop shell & local Node bridge
-├── scripts/              # Security gate (214+ checks), QA harness, UEFI ISO builder
-└── docs/                 # Developer guide, PC install & gaming guide, architecture, RFCs
-```
-
-## Platform & Runtime Support Matrix (`v0.1.0-alpha`)
-
-| Ecosystem | Current Status in `v0.1.0-alpha` | Verification |
-| :--- | :--- | :--- |
-| **Linux (ELF64 / Native)** | **Native execution** inside Landlock + seccomp-BPF + `io_uring`/PipeWire sandboxes | Verified live (`make qa`, `make bench`) |
-| **Windows (PE32+ / DX11–12)** | **Proton / Wine64 + DXVK / VKD3D-Proton** launch planning, SEH fault bridge & Game Mode | Verified via unit/CLI tests + host Vulkan probe |
-| **Android (APK / DEX)** | **APK/DEX inspection**, Waydroid/ART 16 KiB ELF verifier & `binder-control` UAF guard | Verified via `test_w42_t3_io_android_vm` & bridge scripts |
-| **Web (PWA)** | **Lockdown Chromium/PWA launcher** (`--jitless`, zero-Wasm policy) | Verified via `kira-pwa-launch.sh --w31-check` |
-| **macOS (`.app`/`.dmg`/Mach-O)** | **Clean-room Mach-O + `dyld4` fixups**, plist/entitlement gate, `.metallib` -> Vulkan descriptor | Verified via `test_w33_*`, `test_w42_t3_abi_apple`, `apple-audit` |
-| **iOS (`.ipa` / UIKit)** | **Clean-room IPA/sandbox/UIKit-Wayland descriptor** & FairPlay fail-closed guard (`cryptid != 0`) | Verified via `test_w33_ios_runtime` & `test_w42_t3_abi_apple` |
-
-## Contributing & Security
-
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) before opening a pull request.
-- Every PR must pass `make clean && make -j$(nproc) all` (`0` warnings under GCC 15 `-D_FORTIFY_SOURCE=3 -Werror`), `bash scripts/kira-security-gate.sh`, `make qa`, and `make bench`.
+See `AGENTS.md` for architecture boundaries, coding standards, and pull request requirements. Keep commits focused, write clear code comments explaining *why* (not internal tracking IDs), and ensure `make all` and `make qa` pass with zero compiler warnings (`-Wall -Wextra -Werror`).
