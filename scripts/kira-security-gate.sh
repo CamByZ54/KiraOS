@@ -4517,7 +4517,7 @@ W47_T1_NM_POOL="$(nm "$ROOT_DIR/build/kira-init" "$ROOT_DIR/build/kira-ctl" "$RO
 W47_T1_SYM_HITS=0
 W47_T1_SYM_MISSING=""
 for _sym in "${W47_T1_SYMS[@]}"; do
-  if echo "$W47_T1_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+  if grep -qE "[[:space:]]${_sym}$" <<< "$W47_T1_NM_POOL"; then
     W47_T1_SYM_HITS=$((W47_T1_SYM_HITS + 1))
   else
     W47_T1_SYM_MISSING="${W47_T1_SYM_MISSING:+$W47_T1_SYM_MISSING,}${_sym}"
@@ -4639,7 +4639,7 @@ W48_T1_NM_POOL="$(nm "$ROOT_DIR/build/kira-init" "$ROOT_DIR/build/kira-ctl" "$RO
 W48_T1_SYM_HITS=0
 W48_T1_SYM_MISSING=""
 for _sym in "${W48_T1_SYMS[@]}"; do
-  if printf '%s\n' "$W48_T1_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+  if grep -qE "[[:space:]]${_sym}$" <<< "$W48_T1_NM_POOL"; then
     W48_T1_SYM_HITS=$((W48_T1_SYM_HITS + 1))
   else
     W48_T1_SYM_MISSING="${W48_T1_SYM_MISSING:+$W48_T1_SYM_MISSING,}${_sym}"
@@ -4674,7 +4674,7 @@ fi
 W48_T2_NM_POOL="$(nm "$ROOT_DIR/build/kira-compositor" 2>/dev/null || true)"
 W48_T2_SYM_HITS=0
 for _sym in "kira_sdf_w48_selftest" "kira_action_w48_selftest" "kira_action_dispatch_appintent" "kira_action_mint_consent_nonce"; do
-  if printf '%s\n' "$W48_T2_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+  if grep -qE "[[:space:]]${_sym}$" <<< "$W48_T2_NM_POOL"; then
     W48_T2_SYM_HITS=$((W48_T2_SYM_HITS + 1))
   fi
 done
