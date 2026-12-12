@@ -5896,6 +5896,13 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[kira-ai] SELFTEST FAIL: W39-T4 wiring\n");
             return 1;
         }
+        extern int kira_w47_mcp_auth_selftest(void);
+        extern int kira_w47_gguf_zeroalloc_selftest(void);
+        if (kira_w47_mcp_auth_selftest() != 0 || kira_w47_gguf_zeroalloc_selftest() != 0) {
+            fprintf(stderr, "[kira-ai] SELFTEST FAIL: RFC-W47-T4 selftest failed\n");
+            return 1;
+        }
+        printf("[kira-ai] RFC-W47-T4 PASS (X6_mcp_auth=ok X7_gguf_zeroalloc=ok)\n");
         printf("[kira-ai] SELFTEST PASS (GGUF v3 + KiraMCP v2 + JSON-RPC 2.0 + AF_UNIX daemon + inference kernels ready)\n");
         return 0;
     }

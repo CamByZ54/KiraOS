@@ -6785,6 +6785,12 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(argv[1], "--selftest") == 0) {
+        extern int kira_w47_appcert_selftest(void);
+        if (kira_w47_appcert_selftest() != 0) {
+            fprintf(stderr, "[kira-pkg] SELFTEST FAIL: RFC-W47-T1 N200 appcert selftest failed\n");
+            return 1;
+        }
+        printf("[kira-pkg] RFC-W47-T1 PASS (N200_appcert_sign=ok)\n");
         return run_selftest();
     }
 

@@ -198,6 +198,66 @@ int kira_cg2_validate_mem_budget(const kira_cg2_mem_budget_t *b,
 kira_psi_tier_t kira_cg2_classify_psi_avg10(double some_avg10,
                                             double full_avg10);
 
+/* ============================================================================
+ * Wave 47 N206 Kira-iOS-BackgroundTask (in-place cgroups v2 leaf FSM)
+ * ============================================================================ */
+
+#define KIRA_W47_BG_SLICE_ROOT       "/sys/fs/cgroup/kira-bg.slice"
+#define KIRA_W47_BG_APP_ID_MAX       64U
+#define KIRA_W47_BG_GRACE_DEFAULT_MS 3000ULL
+
+/* Millidegree-C thresholds for 4-tier thermal ladder */
+#define KIRA_W47_THERM_MIN_VALID_MC  (-40000)
+#define KIRA_W47_THERM_FAIR_MC       60000
+#define KIRA_W47_THERM_SERIOUS_MC    75000
+#define KIRA_W47_THERM_CRITICAL_MC   85000
+
+/* 4-tier deterministic thermal classification */
+typedef enum {
+    KIRA_THERM_NOMINAL  = 0,
+    KIRA_THERM_FAIR     = 1,
+    KIRA_THERM_SERIOUS  = 2,
+    KIRA_THERM_CRITICAL = 3
+} kira_w47_thermal_tier_t;
+
+/* Race-free background task lifecycle states (explicit FREEZE_PENDING) */
+typedef enum {
+    KIRA_BG_RUNNING        = 0,
+    KIRA_BG_FREEZE_PENDING = 1,
+    KIRA_BG_FROZEN         = 2,
+    KIRA_BG_THAWED         = 3
+} kira_w47_bg_state_t;
+
+/* Stack-owned background task descriptor (0 B .bss, zero heap) */
+typedef struct {
+    char                    app_id[KIRA_W47_BG_APP_ID_MAX];
+    kira_w47_bg_state_t     state;
+    kira_w47_thermal_tier_t last_tier;
+    uint64_t                freeze_req_ms;
+    uint64_t                grace_window_ms;
+    uint64_t                last_step_ms;
+    uint32_t                checkpoint_seq;
+    uint32_t                cpu_max_pct;
+    bool                    freeze_requested;
+    bool                    checkpoint_done;
+    bool                    cgroup_frozen;
+} kira_w47_bg_task_t;
+
+/* Deterministic millidegree-C classifier into the 4-tier thermal ladder.
+ * Out-of-range negative sensor readings (< -40000 mC) fail closed to SERIOUS. */
+kira_w47_thermal_tier_t kira_w47_classify_thermal_mc(int32_t temp_mc);
+
+/* Build sanitized cgroup v2 leaf path "/sys/fs/cgroup/kira-bg.slice/<app_id>".
+ * Rejects NULL, empty, "/", "\\", ".", "..", whitespace/control chars, and truncation. */
+int kira_w47_bg_slice_path(const char *app_id, char *out, size_t out_sz);
+
+/* Advance background task FSM: enforces grace-window checkpointing before
+ * FREEZE_PENDING -> FROZEN and immediate freeze on KIRA_THERM_CRITICAL. */
+int kira_w47_bg_fsm_step(kira_w47_bg_task_t *task, int32_t temp_mc, uint64_t now_ms);
+
+/* Self-test exercising all transitions, invalid inputs, traversal rejection, and bounds. */
+int kira_w47_bg_task_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -248,3 +248,312 @@ int kira_mcp_pin_selftest(void) {
     kira_mcp_pin_clear(&tbl);
     return 0;
 }
+
+/* =========================================================================
+ * X6 Kira-MCP-Auth (Wave 47 Team 4):
+ * Pure ISO C11, caller-allocated (0 B .bss), zero-malloc authenticated MCP
+ * call verifier using RFC 2104 HMAC-SHA256 over the in-file SHA-256 core.
+ * ========================================================================= */
+
+static void auth_secure_zero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    for (size_t i = 0u; i < len; ++i) {
+        p[i] = 0u;
+    }
+}
+
+static bool auth_key_is_all_zero(const uint8_t key[32]) {
+    uint8_t acc = 0u;
+    for (size_t i = 0u; i < 32u; ++i) {
+        acc |= key[i];
+    }
+    return acc == 0u;
+}
+
+static bool auth_valid_tool_name(const char *tool_name, size_t *out_len) {
+    if (tool_name == NULL) {
+        return false;
+    }
+    size_t len = 0u;
+    while (len <= KIRA_MCP_AUTH_TOOL_MAX && tool_name[len] != '\0') {
+        unsigned char c = (unsigned char)tool_name[len];
+        bool ok = (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') ||
+                  c == '_' || c == '-' || c == '.';
+        if (!ok) {
+            return false;
+        }
+        ++len;
+    }
+    if (len == 0u || len > KIRA_MCP_AUTH_TOOL_MAX) {
+        return false;
+    }
+    if (out_len != NULL) {
+        *out_len = len;
+    }
+    return true;
+}
+
+int kira_w47_mcp_auth_init(kira_w47_mcp_auth_ctx_t *ctx,
+                           const uint8_t key[32],
+                           uint32_t granted_caps) {
+    if (ctx == NULL || key == NULL) {
+        return KIRA_MCP_AUTH_ERR_INVALID;
+    }
+    if (auth_key_is_all_zero(key)) {
+        return KIRA_MCP_AUTH_ERR_WEAK_KEY;
+    }
+    auth_secure_zero(ctx, sizeof(*ctx));
+    memcpy(ctx->secret_key, key, 32u);
+    ctx->granted_caps  = granted_caps;
+    ctx->high_nonce    = 0u;
+    ctx->replay_bitmap = 0u;
+    ctx->auth_rejects  = 0u;
+    return KIRA_MCP_AUTH_OK;
+}
+
+int kira_w47_mcp_compute_mac(const uint8_t key[32],
+                             uint64_t nonce,
+                             uint32_t req_caps,
+                             const char *tool_name,
+                             uint8_t out_mac[32]) {
+    if (key == NULL || tool_name == NULL || out_mac == NULL) {
+        return KIRA_MCP_AUTH_ERR_INVALID;
+    }
+
+    static const uint8_t domain_tag[20] = {
+        'K','I','R','A','-','W','4','7','-','M','C','P','-','A','U','T','H','-','V','1'
+    };
+
+    uint8_t k_ipad[64];
+    uint8_t k_opad[64];
+    for (size_t i = 0u; i < 64u; ++i) {
+        uint8_t kb = (i < 32u) ? key[i] : 0u;
+        k_ipad[i] = (uint8_t)(kb ^ 0x36u);
+        k_opad[i] = (uint8_t)(kb ^ 0x5cu);
+    }
+
+    uint8_t hdr[16];
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        hdr[7u - i] = (uint8_t)(nonce >> (i * 8u));
+    }
+    hdr[8]  = (uint8_t)(req_caps >> 24);
+    hdr[9]  = (uint8_t)(req_caps >> 16);
+    hdr[10] = (uint8_t)(req_caps >> 8);
+    hdr[11] = (uint8_t)(req_caps);
+
+    size_t tool_len = strlen(tool_name);
+    uint32_t tool_len_u32 = (tool_len > 0xffffffffu) ? 0xffffffffu : (uint32_t)tool_len;
+    hdr[12] = (uint8_t)(tool_len_u32 >> 24);
+    hdr[13] = (uint8_t)(tool_len_u32 >> 16);
+    hdr[14] = (uint8_t)(tool_len_u32 >> 8);
+    hdr[15] = (uint8_t)(tool_len_u32);
+
+    pin_sha256_t sha;
+    uint8_t inner_digest[32];
+
+    pin_sha256_init(&sha);
+    pin_sha256_update(&sha, k_ipad, sizeof(k_ipad));
+    pin_sha256_update(&sha, domain_tag, sizeof(domain_tag));
+    pin_sha256_update(&sha, hdr, sizeof(hdr));
+    pin_sha256_update(&sha, (const uint8_t *)tool_name, tool_len);
+    pin_sha256_final(&sha, inner_digest);
+
+    pin_sha256_init(&sha);
+    pin_sha256_update(&sha, k_opad, sizeof(k_opad));
+    pin_sha256_update(&sha, inner_digest, sizeof(inner_digest));
+    pin_sha256_final(&sha, out_mac);
+
+    auth_secure_zero(&sha, sizeof(sha));
+    auth_secure_zero(inner_digest, sizeof(inner_digest));
+    auth_secure_zero(k_ipad, sizeof(k_ipad));
+    auth_secure_zero(k_opad, sizeof(k_opad));
+    return KIRA_MCP_AUTH_OK;
+}
+
+int kira_w47_mcp_verify_call(kira_w47_mcp_auth_ctx_t *ctx,
+                             uint64_t nonce,
+                             uint32_t req_caps,
+                             const char *tool_name,
+                             const uint8_t presented_mac[32]) {
+    if (ctx == NULL) {
+        return KIRA_MCP_AUTH_ERR_INVALID;
+    }
+    if (tool_name == NULL || presented_mac == NULL) {
+        ctx->auth_rejects++;
+        return KIRA_MCP_AUTH_ERR_INVALID;
+    }
+    if (auth_key_is_all_zero(ctx->secret_key)) {
+        ctx->auth_rejects++;
+        return KIRA_MCP_AUTH_ERR_WEAK_KEY;
+    }
+
+    size_t tool_len = 0u;
+    if (!auth_valid_tool_name(tool_name, &tool_len)) {
+        ctx->auth_rejects++;
+        return KIRA_MCP_AUTH_ERR_BAD_TOOL;
+    }
+    (void)tool_len;
+
+    if ((req_caps & ~ctx->granted_caps) != 0u) {
+        ctx->auth_rejects++;
+        return KIRA_MCP_AUTH_ERR_CAP_DENIED;
+    }
+
+    /* Read-only replay window check before committing any state */
+    if (ctx->replay_bitmap != 0u && nonce <= ctx->high_nonce) {
+        uint64_t age = ctx->high_nonce - nonce;
+        if (age >= 64u) {
+            ctx->auth_rejects++;
+            return KIRA_MCP_AUTH_ERR_NONCE_OLD;
+        }
+        if ((ctx->replay_bitmap & (1ULL << age)) != 0u) {
+            ctx->auth_rejects++;
+            return KIRA_MCP_AUTH_ERR_REPLAY;
+        }
+    }
+
+    uint8_t expected_mac[32];
+    int mac_rc = kira_w47_mcp_compute_mac(ctx->secret_key, nonce, req_caps, tool_name, expected_mac);
+    if (mac_rc != KIRA_MCP_AUTH_OK) {
+        auth_secure_zero(expected_mac, sizeof(expected_mac));
+        ctx->auth_rejects++;
+        return mac_rc;
+    }
+
+    volatile uint8_t diff = 0u;
+    for (size_t i = 0u; i < 32u; ++i) {
+        diff |= (uint8_t)(expected_mac[i] ^ presented_mac[i]);
+    }
+    auth_secure_zero(expected_mac, sizeof(expected_mac));
+
+    if (diff != 0u) {
+        ctx->auth_rejects++;
+        return KIRA_MCP_AUTH_ERR_BAD_MAC;
+    }
+
+    /* Commit nonce to 64-slot sliding replay window only after MAC verifies */
+    if (ctx->replay_bitmap == 0u) {
+        ctx->high_nonce    = nonce;
+        ctx->replay_bitmap = 1ULL;
+    } else if (nonce > ctx->high_nonce) {
+        uint64_t shift = nonce - ctx->high_nonce;
+        if (shift >= 64u) {
+            ctx->replay_bitmap = 1ULL;
+        } else {
+            ctx->replay_bitmap = (ctx->replay_bitmap << shift) | 1ULL;
+        }
+        ctx->high_nonce = nonce;
+    } else {
+        uint64_t age = ctx->high_nonce - nonce;
+        ctx->replay_bitmap |= (1ULL << age);
+    }
+
+    return KIRA_MCP_AUTH_OK;
+}
+
+int kira_w47_mcp_auth_selftest(void) {
+    kira_w47_mcp_auth_ctx_t ctx;
+    uint8_t zero_key[32];
+    memset(zero_key, 0, sizeof(zero_key));
+
+    /* 1. All-zero key and NULL rejection */
+    if (kira_w47_mcp_auth_init(NULL, zero_key, KIRA_MCP_CAP_READ) != KIRA_MCP_AUTH_ERR_INVALID) {
+        return -1;
+    }
+    if (kira_w47_mcp_auth_init(&ctx, NULL, KIRA_MCP_CAP_READ) != KIRA_MCP_AUTH_ERR_INVALID) {
+        return -2;
+    }
+    if (kira_w47_mcp_auth_init(&ctx, zero_key, KIRA_MCP_CAP_READ) != KIRA_MCP_AUTH_ERR_WEAK_KEY) {
+        return -3;
+    }
+
+    uint8_t key[32];
+    for (size_t i = 0u; i < 32u; ++i) {
+        key[i] = (uint8_t)(0xA5u ^ (uint8_t)(i * 11u + 3u));
+    }
+
+    const uint32_t granted = KIRA_MCP_CAP_READ | KIRA_MCP_CAP_WRITE;
+    if (kira_w47_mcp_auth_init(&ctx, key, granted) != KIRA_MCP_AUTH_OK) {
+        return -4;
+    }
+
+    /* 2. Valid call (nonce 100) and out-of-order valid call within window (nonce 50) */
+    uint8_t mac[32];
+    if (kira_w47_mcp_compute_mac(key, 100u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac) != KIRA_MCP_AUTH_OK) {
+        return -5;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 100u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac) != KIRA_MCP_AUTH_OK) {
+        return -6;
+    }
+
+    uint8_t mac50[32];
+    if (kira_w47_mcp_compute_mac(key, 50u, KIRA_MCP_CAP_WRITE, "fs.write_file", mac50) != KIRA_MCP_AUTH_OK) {
+        return -7;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 50u, KIRA_MCP_CAP_WRITE, "fs.write_file", mac50) != KIRA_MCP_AUTH_OK) {
+        return -8;
+    }
+
+    /* 3. Replay rejection (both high nonce 100 and in-window nonce 50) */
+    if (kira_w47_mcp_verify_call(&ctx, 100u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac) != KIRA_MCP_AUTH_ERR_REPLAY) {
+        return -9;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 50u, KIRA_MCP_CAP_WRITE, "fs.write_file", mac50) != KIRA_MCP_AUTH_ERR_REPLAY) {
+        return -10;
+    }
+
+    /* 4. Out-of-window nonce (100 - 64 = 36 must be rejected; 37 still valid) */
+    uint8_t mac36[32];
+    if (kira_w47_mcp_compute_mac(key, 36u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac36) != KIRA_MCP_AUTH_OK) {
+        return -11;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 36u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac36) != KIRA_MCP_AUTH_ERR_NONCE_OLD) {
+        return -12;
+    }
+
+    /* 5. Capability escalation denial */
+    uint8_t mac_esc[32];
+    if (kira_w47_mcp_compute_mac(key, 101u, KIRA_MCP_CAP_EXEC, "sh.exec", mac_esc) != KIRA_MCP_AUTH_OK) {
+        return -13;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 101u, KIRA_MCP_CAP_EXEC, "sh.exec", mac_esc) != KIRA_MCP_AUTH_ERR_CAP_DENIED) {
+        return -14;
+    }
+
+    /* 6. Bad MAC rejection (must not advance high_nonce) */
+    uint8_t mac_bad[32];
+    if (kira_w47_mcp_compute_mac(key, 200u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac_bad) != KIRA_MCP_AUTH_OK) {
+        return -15;
+    }
+    mac_bad[17] ^= 0x01u;
+    if (kira_w47_mcp_verify_call(&ctx, 200u, KIRA_MCP_CAP_READ, "fs.read_file-v1", mac_bad) != KIRA_MCP_AUTH_ERR_BAD_MAC) {
+        return -16;
+    }
+    if (ctx.high_nonce != 100u) {
+        return -17;
+    }
+
+    /* 7. Malformed tool_name rejection (empty, invalid chars, >64 chars) */
+    if (kira_w47_mcp_verify_call(&ctx, 102u, KIRA_MCP_CAP_READ, "", mac) != KIRA_MCP_AUTH_ERR_BAD_TOOL) {
+        return -18;
+    }
+    if (kira_w47_mcp_verify_call(&ctx, 102u, KIRA_MCP_CAP_READ, "../etc/passwd", mac) != KIRA_MCP_AUTH_ERR_BAD_TOOL) {
+        return -19;
+    }
+    char too_long[66];
+    memset(too_long, 'a', 65u);
+    too_long[65] = '\0';
+    if (kira_w47_mcp_verify_call(&ctx, 102u, KIRA_MCP_CAP_READ, too_long, mac) != KIRA_MCP_AUTH_ERR_BAD_TOOL) {
+        return -20;
+    }
+
+    if (ctx.auth_rejects != 8u) {
+        return -21;
+    }
+
+    auth_secure_zero(&ctx, sizeof(ctx));
+    auth_secure_zero(key, sizeof(key));
+    return 0;
+}

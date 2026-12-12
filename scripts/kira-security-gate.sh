@@ -4506,6 +4506,124 @@ else
   fail "Check 101b: Live Wave 45 Team 4 CLI/selftest failed (json=$W45_AI_JSON)"
 fi
 
+# Check 102a: Wave 47 Team 1 symbols (kira-init/kira-ctl/kira-pkg) & anti-slop zero standalone w47_*.c guard
+W47_T1_SYMS=(
+  "kira_w47_bg_task_selftest"
+  "kira_w47_keychain_selftest"
+  "kira_w47_eventlog_selftest"
+  "kira_w47_appcert_selftest"
+)
+W47_T1_NM_POOL="$(nm "$ROOT_DIR/build/kira-init" "$ROOT_DIR/build/kira-ctl" "$ROOT_DIR/build/kira-pkg" 2>/dev/null || true)"
+W47_T1_SYM_HITS=0
+W47_T1_SYM_MISSING=""
+for _sym in "${W47_T1_SYMS[@]}"; do
+  if echo "$W47_T1_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+    W47_T1_SYM_HITS=$((W47_T1_SYM_HITS + 1))
+  else
+    W47_T1_SYM_MISSING="${W47_T1_SYM_MISSING:+$W47_T1_SYM_MISSING,}${_sym}"
+  fi
+done
+W47_STANDALONE_COUNT="$(find "$ROOT_DIR/src" -type f -name 'w47_*.c' 2>/dev/null | wc -l | tr -d '[:space:]')"
+if [[ "$W47_T1_SYM_HITS" -eq 4 && "$W47_STANDALONE_COUNT" -eq 0 ]]; then
+  pass "Check 102a: Wave 47 Team 1 symbols verified (4/4 live nm syms in kira-init/ctl/pkg) & zero standalone src/**/w47_*.c"
+else
+  fail "Check 102a: Wave 47 Team 1 symbol or anti-slop guard failed (syms=${W47_T1_SYM_HITS}/4 missing='${W47_T1_SYM_MISSING}' standalone_w47_c=${W47_STANDALONE_COUNT})"
+fi
+
+# Check 102b: Live kira-init --selftest (RFC-W29-T1 + RFC-W47-T1 PASS) & 6-binary ELF <= 4.000 MiB cap
+W47_T1_INIT_RC=0
+W47_T1_INIT_OUT="$("$ROOT_DIR/build/kira-init" --selftest 2>&1)" || W47_T1_INIT_RC=$?
+W47_T1_BYTES=0
+for _b in build/kira-compositor build/kira-init build/kira-run build/kira-pkg build/kira-ai build/kira-ctl; do
+  _sz="$(kira_file_size "$ROOT_DIR/$_b")"
+  W47_T1_BYTES=$((W47_T1_BYTES + _sz))
+done
+if [[ "$W47_T1_INIT_RC" -eq 0 ]] \
+  && echo "$W47_T1_INIT_OUT" | grep -qE 'RFC-W29-T1.*PASS' \
+  && echo "$W47_T1_INIT_OUT" | grep -qE 'RFC-W47-T1.*PASS' \
+  && [[ "$W47_T1_BYTES" -le 4194304 ]]; then
+  pass "Check 102b: Live kira-init --selftest PASS (RFC-W29-T1 + RFC-W47-T1) & 6-binary ELF ${W47_T1_BYTES} B <= 4.000 MiB"
+else
+  fail "Check 102b: Wave 47 Team 1 live selftest or 4.000 MiB ELF cap failed (rc=${W47_T1_INIT_RC} bytes=${W47_T1_BYTES})"
+fi
+
+# Check 103a: Wave 47 Team 4 live nm symbols in kira-ai & strict DT_NEEDED (libc.so.6 / libm.so.6 only)
+W47_T4_SYMS=(
+  "kira_w47_mcp_auth_selftest"
+  "kira_w47_gguf_zeroalloc_selftest"
+)
+W47_T4_NM_POOL="$(nm "$ROOT_DIR/build/kira-ai" 2>/dev/null || true)"
+W47_T4_SYM_HITS=0
+W47_T4_SYM_MISSING=""
+for _sym in "${W47_T4_SYMS[@]}"; do
+  if echo "$W47_T4_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+    W47_T4_SYM_HITS=$((W47_T4_SYM_HITS + 1))
+  else
+    W47_T4_SYM_MISSING="${W47_T4_SYM_MISSING:+$W47_T4_SYM_MISSING,}${_sym}"
+  fi
+done
+W47_T4_NEEDED="$(readelf -d "$ROOT_DIR/build/kira-ai" 2>/dev/null | awk '/\(NEEDED\)/ { gsub(/^.*\[|\].*$/, ""); print }' || true)"
+W47_T4_EXTRA_LIBS="$(printf '%s\n' "$W47_T4_NEEDED" | grep -vE '^(libc\.so\.6|libm\.so\.6|)$' | tr '\n' ',' | sed 's/,$//' || true)"
+if [[ "$W47_T4_SYM_HITS" -eq 2 && -n "$W47_T4_NEEDED" && -z "$W47_T4_EXTRA_LIBS" ]]; then
+  pass "Check 103a: Wave 47 Team 4 symbols verified (2/2 live nm syms in kira-ai) & DT_NEEDED restricted to libc.so.6/libm.so.6"
+else
+  fail "Check 103a: Wave 47 Team 4 symbol or DT_NEEDED guard failed (syms=${W47_T4_SYM_HITS}/2 missing='${W47_T4_SYM_MISSING}' extra_libs='${W47_T4_EXTRA_LIBS}')"
+fi
+
+# Check 103b: Zero Cyberpunk2077.exe / run gta gimmicks in shell/public/js/ & live kira-ai --selftest RFC-W47-T4 PASS
+W47_T4_GIMMICK_HITS="$((grep -rnEi 'Cyberpunk2077\.exe|run gta' "$ROOT_DIR/shell/public/js" 2>/dev/null || true) | wc -l | tr -d '[:space:]')"
+W47_T4_AI_RC=0
+W47_T4_AI_OUT="$("$ROOT_DIR/build/kira-ai" --selftest 2>&1)" || W47_T4_AI_RC=$?
+if [[ -d "$ROOT_DIR/shell/public/js" && "$W47_T4_GIMMICK_HITS" -eq 0 ]] \
+  && [[ "$W47_T4_AI_RC" -eq 0 ]] \
+  && echo "$W47_T4_AI_OUT" | grep -qE 'RFC-W47-T4.*PASS'; then
+  pass "Check 103b: Zero Cyberpunk2077.exe/run gta gimmicks in shell/public/js/ & live kira-ai --selftest PASS (RFC-W47-T4)"
+else
+  fail "Check 103b: Wave 47 Team 4 anti-gimmick or live selftest failed (gimmick_hits=${W47_T4_GIMMICK_HITS} rc=${W47_T4_AI_RC})"
+fi
+
+# Check 104a: Wave 47 Team 3 live nm symbols in kira-run (6/6) & anti-slop zero standalone src/**/w47_*.c
+W47_T3_SYMS=(
+  "kira_w47_mach_xpc_selftest"
+  "kira_w47_metal4_cache_selftest"
+  "kira_w47_ios_container_selftest"
+  "kira_w47_netext_vpn_selftest"
+  "kira_w47_virtiofs_sandbox_selftest"
+  "kira_w47_waydroid_gpufence_selftest"
+)
+W47_T3_NM_POOL="$(nm "$ROOT_DIR/build/kira-run" 2>/dev/null || true)"
+W47_T3_SYM_HITS=0
+W47_T3_SYM_MISSING=""
+for _sym in "${W47_T3_SYMS[@]}"; do
+  if printf '%s\n' "$W47_T3_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+    W47_T3_SYM_HITS=$((W47_T3_SYM_HITS + 1))
+  else
+    W47_T3_SYM_MISSING="${W47_T3_SYM_MISSING:+$W47_T3_SYM_MISSING,}${_sym}"
+  fi
+done
+W47_T3_STANDALONE_COUNT="$((find "$ROOT_DIR/src" -type f -name 'w47_*.c' 2>/dev/null || true) | wc -l | tr -d '[:space:]')"
+if [[ "$W47_T3_SYM_HITS" -eq 6 && "$W47_T3_STANDALONE_COUNT" -eq 0 ]]; then
+  pass "Check 104a: Wave 47 Team 3 symbols verified (6/6 live nm syms in kira-run) & zero standalone src/**/w47_*.c"
+else
+  fail "Check 104a: Wave 47 Team 3 symbol or anti-slop guard failed (syms=${W47_T3_SYM_HITS}/6 missing='${W47_T3_SYM_MISSING}' standalone_w47_c=${W47_T3_STANDALONE_COUNT})"
+fi
+
+# Check 104b: Live kira-run --selftest (RFC-W47-T3.*PASS) & kira-run .bss <= 4096 B
+W47_T3_RUN_RC=0
+W47_T3_RUN_OUT="$("$ROOT_DIR/build/kira-run" --selftest 2>&1)" || W47_T3_RUN_RC=$?
+W47_T3_BSS_HEX="$(readelf -SW "$ROOT_DIR/build/kira-run" 2>/dev/null | awk '$2 == ".bss" { print $6; exit }' || true)"
+W47_T3_BSS_BYTES=-1
+if [[ -n "$W47_T3_BSS_HEX" && "$W47_T3_BSS_HEX" =~ ^[0-9a-fA-F]+$ ]]; then
+  W47_T3_BSS_BYTES=$((16#$W47_T3_BSS_HEX))
+fi
+if [[ "$W47_T3_RUN_RC" -eq 0 ]] \
+  && printf '%s\n' "$W47_T3_RUN_OUT" | grep -qE 'RFC-W47-T3.*PASS' \
+  && [[ "$W47_T3_BSS_BYTES" -ge 0 && "$W47_T3_BSS_BYTES" -le 4096 ]]; then
+  pass "Check 104b: Live kira-run --selftest PASS (RFC-W47-T3) & kira-run .bss ${W47_T3_BSS_BYTES} B <= 4096 B"
+else
+  fail "Check 104b: Wave 47 Team 3 live selftest or .bss <= 4096 B cap failed (rc=${W47_T3_RUN_RC} bss=${W47_T3_BSS_BYTES}B)"
+fi
+
 # Summary
 # ------------------------------------------------------------------------------
 echo ""

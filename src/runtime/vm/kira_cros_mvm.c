@@ -517,3 +517,235 @@ int kira_mvm_selftest(void) {
 
     return 0;
 }
+
+/*
+ * Wave 47 N211 Kira-CrOS-VirtioFS-Sandbox
+ */
+
+static int w47_virtiofs_validate_idmap(const kira_w47_virtiofs_idmap_t *map) {
+    if (map == NULL || map->count == 0u) {
+        return -1;
+    }
+    /* Unprivileged virtiofsd rule: never map host root UID 0 / GID 0 into guest */
+    if (map->host_id == 0u) {
+        return -2;
+    }
+    /* Reject uint32_t overflow / wraparound on host_id + count or guest_id + count */
+    if (map->host_id > UINT32_MAX - map->count) {
+        return -3;
+    }
+    if (map->guest_id > UINT32_MAX - map->count) {
+        return -4;
+    }
+    return 0;
+}
+
+static bool w47_virtiofs_is_forbidden_root_seg(const char *seg, size_t seg_len) {
+    if (seg_len == 3u && (memcmp(seg, "etc", 3u) == 0 ||
+                          memcmp(seg, "sys", 3u) == 0 ||
+                          memcmp(seg, "dev", 3u) == 0)) {
+        return true;
+    }
+    if (seg_len == 4u && (memcmp(seg, "proc", 4u) == 0 ||
+                          memcmp(seg, "root", 4u) == 0)) {
+        return true;
+    }
+    return false;
+}
+
+static int w47_virtiofs_validate_shared_dir(const char shared_dir[256]) {
+    if (shared_dir == NULL || shared_dir[0] != '/') {
+        return -10;
+    }
+
+    size_t len = 0u;
+    while (len < 256u && shared_dir[len] != '\0') {
+        unsigned char c = (unsigned char)shared_dir[len];
+        if (c < 0x20u || c == 0x7Fu || c == (unsigned char)'\\') {
+            return -11;
+        }
+        len++;
+    }
+    /* Must be NUL-terminated within 256 bytes and not bare "/" */
+    if (len == 256u || len <= 1u) {
+        return -12;
+    }
+
+    size_t i = 0u;
+    bool found_first_seg = false;
+    while (i < len) {
+        while (i < len && shared_dir[i] == '/') {
+            i++;
+        }
+        if (i >= len) {
+            break;
+        }
+        size_t seg_start = i;
+        while (i < len && shared_dir[i] != '/') {
+            i++;
+        }
+        size_t seg_len = i - seg_start;
+
+        /* Reject any '..' path traversal component */
+        if (seg_len == 2u && shared_dir[seg_start] == '.' &&
+            shared_dir[seg_start + 1u] == '.') {
+            return -13;
+        }
+
+        if (!found_first_seg) {
+            found_first_seg = true;
+            if (w47_virtiofs_is_forbidden_root_seg(&shared_dir[seg_start], seg_len)) {
+                return -14;
+            }
+        }
+    }
+
+    /* Reject paths consisting solely of '/' characters */
+    if (!found_first_seg) {
+        return -15;
+    }
+
+    return 0;
+}
+
+int kira_w47_virtiofs_validate_cfg(const kira_w47_virtiofs_cfg_t *cfg) {
+    if (cfg == NULL) {
+        return -1;
+    }
+
+    int rc = w47_virtiofs_validate_shared_dir(cfg->shared_dir);
+    if (rc != 0) {
+        return rc;
+    }
+
+    rc = w47_virtiofs_validate_idmap(&cfg->uid_map);
+    if (rc != 0) {
+        return -20 + rc;
+    }
+
+    rc = w47_virtiofs_validate_idmap(&cfg->gid_map);
+    if (rc != 0) {
+        return -30 + rc;
+    }
+
+    /* Landlock and Seccomp enforcement are mandatory */
+    if (cfg->landlock_enforced != 1u || cfg->seccomp_enforced != 1u) {
+        return -40;
+    }
+
+    if (cfg->read_only > 1u) {
+        return -41;
+    }
+
+    return 0;
+}
+
+int kira_w47_virtiofs_sandbox_selftest(void) {
+    kira_w47_virtiofs_cfg_t cfg;
+
+    if (kira_w47_virtiofs_validate_cfg(NULL) == 0) {
+        return -1;
+    }
+
+    /* 1. Valid unprivileged config must PASS */
+    memset(&cfg, 0, sizeof(cfg));
+    memcpy(cfg.shared_dir, "/home/user/shared", sizeof("/home/user/shared"));
+    cfg.uid_map.guest_id  = 0u;
+    cfg.uid_map.host_id   = 1000u;
+    cfg.uid_map.count     = 1u;
+    cfg.gid_map.guest_id  = 0u;
+    cfg.gid_map.host_id   = 1000u;
+    cfg.gid_map.count     = 1u;
+    cfg.landlock_enforced = 1u;
+    cfg.seccomp_enforced  = 1u;
+    cfg.read_only         = 0u;
+
+    if (kira_w47_virtiofs_validate_cfg(&cfg) != 0) {
+        return -2;
+    }
+
+    /* 2. Reject host root UID 0 and host root GID 0 */
+    cfg.uid_map.host_id = 0u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -3;
+    }
+    cfg.uid_map.host_id = 1000u;
+
+    cfg.gid_map.host_id = 0u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -4;
+    }
+    cfg.gid_map.host_id = 1000u;
+
+    /* 3. Reject uint32_t wraparound on host_id + count and count == 0 */
+    cfg.uid_map.host_id = UINT32_MAX - 4u;
+    cfg.uid_map.count   = 10u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -5;
+    }
+    cfg.uid_map.host_id = UINT32_MAX;
+    cfg.uid_map.count   = 1u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -6;
+    }
+    cfg.uid_map.host_id = 1000u;
+    cfg.uid_map.count   = 0u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -7;
+    }
+    cfg.uid_map.count = 1u;
+
+    cfg.gid_map.host_id = UINT32_MAX - 1u;
+    cfg.gid_map.count   = 4u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -8;
+    }
+    cfg.gid_map.host_id = 1000u;
+    cfg.gid_map.count   = 1u;
+
+    /* 4. Reject forbidden host paths ('/', '/etc', '/proc', '/sys', '/dev', '/root') and '..' */
+    static const char *const bad_paths[] = {
+        "/",
+        "/etc",
+        "/etc/shadow",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/root",
+        "/home/user/../etc",
+        "/home/user/..",
+        "home/user/shared"
+    };
+    for (size_t i = 0u; i < sizeof(bad_paths) / sizeof(bad_paths[0]); ++i) {
+        memset(cfg.shared_dir, 0, sizeof(cfg.shared_dir));
+        size_t plen = strlen(bad_paths[i]);
+        memcpy(cfg.shared_dir, bad_paths[i], plen);
+        if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+            return -10 - (int)i;
+        }
+    }
+
+    /* Restore valid path */
+    memset(cfg.shared_dir, 0, sizeof(cfg.shared_dir));
+    memcpy(cfg.shared_dir, "/home/user/shared", sizeof("/home/user/shared"));
+
+    /* 5. Reject disabled landlock or disabled seccomp */
+    cfg.landlock_enforced = 0u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -30;
+    }
+    cfg.landlock_enforced = 1u;
+
+    cfg.seccomp_enforced = 0u;
+    if (kira_w47_virtiofs_validate_cfg(&cfg) == 0) {
+        return -31;
+    }
+    cfg.seccomp_enforced = 1u;
+
+    /* Final sanity check: restored valid config passes */
+    if (kira_w47_virtiofs_validate_cfg(&cfg) != 0) {
+        return -32;
+    }
+
+    return 0;
+}

@@ -15,51 +15,48 @@
 
 #define KIRA_CG2_MAX_PATH_LEN 4095U
 
-int kira_cg2_validate_relpath(const char *relpath) {
-    if (!relpath || relpath[0] == '\0' || relpath[0] == '/') {
+static int validate_relpath_n(const char *relpath, size_t len) {
+    if (!relpath || len == 0 || len > KIRA_CG2_MAX_PATH_LEN || relpath[0] == '/') {
         return KIRA_CG2_ERR_INVALID;
     }
 
-    size_t total_len = 0;
-    const char *p = relpath;
-
-    while (*p != '\0') {
-        const char *seg_start = p;
-        while (*p != '\0' && *p != '/') {
-            unsigned char ch = (unsigned char)*p;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t seg_start = pos;
+        while (pos < len && relpath[pos] != '/') {
+            unsigned char ch = (unsigned char)relpath[pos];
             if (ch < 0x20U || ch >= 0x7FU || isspace(ch) || ch == '\\') {
                 return KIRA_CG2_ERR_INVALID;
             }
-            total_len++;
-            if (total_len > KIRA_CG2_MAX_PATH_LEN) {
-                return KIRA_CG2_ERR_INVALID;
-            }
-            p++;
+            pos++;
         }
 
-        size_t seg_len = (size_t)(p - seg_start);
+        size_t seg_len = pos - seg_start;
         if (seg_len == 0) {
             return KIRA_CG2_ERR_INVALID;
         }
-        if ((seg_len == 1 && seg_start[0] == '.') ||
-            (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.')) {
+        if ((seg_len == 1 && relpath[seg_start] == '.') ||
+            (seg_len == 2 && relpath[seg_start] == '.' && relpath[seg_start + 1U] == '.')) {
             return KIRA_CG2_ERR_INVALID;
         }
 
-        if (*p == '/') {
-            total_len++;
-            if (total_len > KIRA_CG2_MAX_PATH_LEN) {
-                return KIRA_CG2_ERR_INVALID;
-            }
-            p++;
+        if (pos < len && relpath[pos] == '/') {
+            pos++;
             /* Reject trailing slash */
-            if (*p == '\0') {
+            if (pos == len) {
                 return KIRA_CG2_ERR_INVALID;
             }
         }
     }
 
     return KIRA_CG2_OK;
+}
+
+int kira_cg2_validate_relpath(const char *relpath) {
+    if (!relpath) {
+        return KIRA_CG2_ERR_INVALID;
+    }
+    return validate_relpath_n(relpath, strlen(relpath));
 }
 
 int kira_cg2_build_path(const char *root, const char *relpath,
@@ -84,14 +81,7 @@ int kira_cg2_build_path(const char *root, const char *relpath,
     }
 
     if (base_len > 1) {
-        char base_rel[KIRA_CG2_MAX_PATH_LEN + 1U];
-        if (base_len - 1U > KIRA_CG2_MAX_PATH_LEN) {
-            out_buf[0] = '\0';
-            return KIRA_CG2_ERR_INVALID;
-        }
-        memcpy(base_rel, base + 1, base_len - 1U);
-        base_rel[base_len - 1U] = '\0';
-        if (kira_cg2_validate_relpath(base_rel) != KIRA_CG2_OK) {
+        if (validate_relpath_n(base + 1, base_len - 1U) != KIRA_CG2_OK) {
             out_buf[0] = '\0';
             return KIRA_CG2_ERR_INVALID;
         }
@@ -781,4 +771,342 @@ kira_psi_tier_t kira_cg2_classify_psi_avg10(double some_avg10,
         return KIRA_PSI_THROTTLE;
     }
     return KIRA_PSI_OK;
+}
+
+/* ============================================================================
+ * Wave 47 N206 Kira-iOS-BackgroundTask (in-place cgroups v2 leaf FSM)
+ * ============================================================================ */
+
+static bool w47_is_valid_bg_state(kira_w47_bg_state_t state) {
+    return state == KIRA_BG_RUNNING ||
+           state == KIRA_BG_FREEZE_PENDING ||
+           state == KIRA_BG_FROZEN ||
+           state == KIRA_BG_THAWED;
+}
+
+static uint32_t w47_cpu_pct_for_tier(kira_w47_thermal_tier_t tier) {
+    switch (tier) {
+        case KIRA_THERM_NOMINAL:
+            return 50U;
+        case KIRA_THERM_FAIR:
+            return 30U;
+        case KIRA_THERM_SERIOUS:
+            return 10U;
+        case KIRA_THERM_CRITICAL:
+        default:
+            return 0U;
+    }
+}
+
+kira_w47_thermal_tier_t kira_w47_classify_thermal_mc(int32_t temp_mc) {
+    if (temp_mc < KIRA_W47_THERM_MIN_VALID_MC) {
+        /* Fail closed on broken/unplugged negative sensor readings */
+        return KIRA_THERM_SERIOUS;
+    }
+    if (temp_mc >= KIRA_W47_THERM_CRITICAL_MC) {
+        return KIRA_THERM_CRITICAL;
+    }
+    if (temp_mc >= KIRA_W47_THERM_SERIOUS_MC) {
+        return KIRA_THERM_SERIOUS;
+    }
+    if (temp_mc >= KIRA_W47_THERM_FAIR_MC) {
+        return KIRA_THERM_FAIR;
+    }
+    return KIRA_THERM_NOMINAL;
+}
+
+int kira_w47_bg_slice_path(const char *app_id, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) {
+        return KIRA_CG2_ERR_INVALID;
+    }
+    out[0] = '\0';
+
+    if (!app_id || app_id[0] == '\0' || app_id[0] == '.') {
+        return KIRA_CG2_ERR_INVALID;
+    }
+
+    size_t len = 0;
+    bool prev_dot = false;
+    while (app_id[len] != '\0') {
+        if (len >= KIRA_W47_BG_APP_ID_MAX - 1U) {
+            return KIRA_CG2_ERR_INVALID;
+        }
+        unsigned char ch = (unsigned char)app_id[len];
+        bool ok = (isalnum(ch) != 0) ||
+                  ch == '.' || ch == '_' || ch == '-' || ch == ':' || ch == '@';
+        if (!ok) {
+            return KIRA_CG2_ERR_INVALID;
+        }
+        if (ch == '.') {
+            if (prev_dot) {
+                /* Reject any ".." traversal sequence */
+                return KIRA_CG2_ERR_INVALID;
+            }
+            prev_dot = true;
+        } else {
+            prev_dot = false;
+        }
+        len++;
+    }
+
+    if (len == 0) {
+        return KIRA_CG2_ERR_INVALID;
+    }
+
+    int written = snprintf(out, out_sz, "%s/%.*s",
+                           KIRA_W47_BG_SLICE_ROOT, (int)len, app_id);
+    if (written < 0 || (size_t)written >= out_sz) {
+        out[0] = '\0';
+        return KIRA_CG2_ERR_INVALID;
+    }
+
+    return KIRA_CG2_OK;
+}
+
+int kira_w47_bg_fsm_step(kira_w47_bg_task_t *task, int32_t temp_mc, uint64_t now_ms) {
+    if (!task || !w47_is_valid_bg_state(task->state)) {
+        return KIRA_CG2_ERR_INVALID;
+    }
+    if (task->last_step_ms > 0ULL && now_ms < task->last_step_ms) {
+        return KIRA_CG2_ERR_INVALID;
+    }
+
+    kira_w47_thermal_tier_t tier = kira_w47_classify_thermal_mc(temp_mc);
+    uint64_t grace_ms = (task->grace_window_ms > 0ULL)
+                        ? task->grace_window_ms
+                        : KIRA_W47_BG_GRACE_DEFAULT_MS;
+
+    /* Immediate freeze on CRITICAL thermal tier, bypassing grace window */
+    if (tier == KIRA_THERM_CRITICAL) {
+        task->state         = KIRA_BG_FROZEN;
+        task->cgroup_frozen = true;
+        task->cpu_max_pct   = 0U;
+        task->last_tier     = tier;
+        task->last_step_ms  = now_ms;
+        return KIRA_CG2_OK;
+    }
+
+    bool need_freeze = task->freeze_requested || (tier == KIRA_THERM_SERIOUS);
+
+    switch (task->state) {
+        case KIRA_BG_RUNNING:
+        case KIRA_BG_THAWED:
+            if (need_freeze) {
+                task->state           = KIRA_BG_FREEZE_PENDING;
+                task->freeze_req_ms   = now_ms;
+                task->checkpoint_done = false;
+                task->checkpoint_seq++;
+                task->cgroup_frozen   = false;
+                task->cpu_max_pct     = w47_cpu_pct_for_tier(tier);
+            } else {
+                task->state         = KIRA_BG_RUNNING;
+                task->cgroup_frozen = false;
+                task->cpu_max_pct   = w47_cpu_pct_for_tier(tier);
+            }
+            break;
+
+        case KIRA_BG_FREEZE_PENDING:
+            if (!need_freeze) {
+                task->state         = KIRA_BG_THAWED;
+                task->cgroup_frozen = false;
+                task->cpu_max_pct   = w47_cpu_pct_for_tier(tier);
+            } else {
+                bool grace_elapsed = (now_ms >= task->freeze_req_ms) &&
+                                     ((now_ms - task->freeze_req_ms) >= grace_ms);
+                if (task->checkpoint_done || grace_elapsed) {
+                    task->state         = KIRA_BG_FROZEN;
+                    task->cgroup_frozen = true;
+                    task->cpu_max_pct   = 0U;
+                } else {
+                    task->cgroup_frozen = false;
+                    task->cpu_max_pct   = w47_cpu_pct_for_tier(tier);
+                }
+            }
+            break;
+
+        case KIRA_BG_FROZEN:
+            if (!need_freeze) {
+                task->state         = KIRA_BG_THAWED;
+                task->cgroup_frozen = false;
+                task->cpu_max_pct   = w47_cpu_pct_for_tier(tier);
+            } else {
+                task->cgroup_frozen = true;
+                task->cpu_max_pct   = 0U;
+            }
+            break;
+
+        default:
+            return KIRA_CG2_ERR_INVALID;
+    }
+
+    task->last_tier    = tier;
+    task->last_step_ms = now_ms;
+    return KIRA_CG2_OK;
+}
+
+int kira_w47_bg_task_selftest(void) {
+    /* 1. Thermal classifier boundaries + fail-closed negative out-of-range */
+    if (kira_w47_classify_thermal_mc(25000) != KIRA_THERM_NOMINAL) {
+        return -1;
+    }
+    if (kira_w47_classify_thermal_mc(59999) != KIRA_THERM_NOMINAL) {
+        return -2;
+    }
+    if (kira_w47_classify_thermal_mc(60000) != KIRA_THERM_FAIR) {
+        return -3;
+    }
+    if (kira_w47_classify_thermal_mc(74999) != KIRA_THERM_FAIR) {
+        return -4;
+    }
+    if (kira_w47_classify_thermal_mc(75000) != KIRA_THERM_SERIOUS) {
+        return -5;
+    }
+    if (kira_w47_classify_thermal_mc(84999) != KIRA_THERM_SERIOUS) {
+        return -6;
+    }
+    if (kira_w47_classify_thermal_mc(85000) != KIRA_THERM_CRITICAL) {
+        return -7;
+    }
+    if (kira_w47_classify_thermal_mc(-50000) != KIRA_THERM_SERIOUS) {
+        return -8;
+    }
+
+    /* 2. Sanitized leaf slice path generation, traversal rejection, and truncation bounds */
+    char path[128];
+    if (kira_w47_bg_slice_path("com.kira.music-1", path, sizeof(path)) != KIRA_CG2_OK ||
+        strcmp(path, "/sys/fs/cgroup/kira-bg.slice/com.kira.music-1") != 0) {
+        return -9;
+    }
+
+    /* Reject invalid pointers, empty string, traversal, slashes, whitespace, and control chars */
+    if (kira_w47_bg_slice_path(NULL, path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("ok", NULL, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("ok", path, 0) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path(".", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("..", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("../etc", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("a/b", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("a\\b", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("app..escape", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path(".hidden", path, sizeof(path)) == KIRA_CG2_OK ||
+        kira_w47_bg_slice_path("bad name", path, sizeof(path)) == KIRA_CG2_OK) {
+        return -10;
+    }
+
+    /* Truncation bound check (exact off-by-1 and too-small buffer) */
+    const char *exact_expected = "/sys/fs/cgroup/kira-bg.slice/app1";
+    size_t exact_len = strlen(exact_expected);
+    if (kira_w47_bg_slice_path("app1", path, exact_len) == KIRA_CG2_OK || path[0] != '\0') {
+        return -11;
+    }
+    if (kira_w47_bg_slice_path("app1", path, exact_len + 1U) != KIRA_CG2_OK ||
+        strcmp(path, exact_expected) != 0) {
+        return -12;
+    }
+
+    /* Overlong app_id rejection (>= KIRA_W47_BG_APP_ID_MAX) */
+    char overlong[KIRA_W47_BG_APP_ID_MAX + 2U];
+    memset(overlong, 'a', KIRA_W47_BG_APP_ID_MAX);
+    overlong[KIRA_W47_BG_APP_ID_MAX] = '\0';
+    if (kira_w47_bg_slice_path(overlong, path, sizeof(path)) == KIRA_CG2_OK) {
+        return -13;
+    }
+
+    /* 3. FSM invalid input checks */
+    kira_w47_bg_task_t task;
+    memset(&task, 0, sizeof(task));
+    if (kira_w47_bg_fsm_step(NULL, 40000, 1000ULL) == KIRA_CG2_OK) {
+        return -14;
+    }
+    task.state = (kira_w47_bg_state_t)99;
+    if (kira_w47_bg_fsm_step(&task, 40000, 1000ULL) == KIRA_CG2_OK) {
+        return -15;
+    }
+
+    /* 4. FSM full lifecycle: RUNNING -> FREEZE_PENDING -> grace -> FROZEN -> THAWED -> RUNNING */
+    memset(&task, 0, sizeof(task));
+    memcpy(task.app_id, "com.kira.sync", sizeof("com.kira.sync"));
+    task.state = KIRA_BG_RUNNING;
+    task.grace_window_ms = 3000ULL;
+
+    if (kira_w47_bg_fsm_step(&task, 45000, 1000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_RUNNING || task.cgroup_frozen || task.cpu_max_pct != 50U) {
+        return -16;
+    }
+
+    /* Backward timestamp rejected */
+    if (kira_w47_bg_fsm_step(&task, 45000, 999ULL) == KIRA_CG2_OK) {
+        return -17;
+    }
+
+    /* SERIOUS triggers FREEZE_PENDING with checkpoint epoch */
+    if (kira_w47_bg_fsm_step(&task, 76000, 2000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FREEZE_PENDING || task.cgroup_frozen ||
+        task.checkpoint_seq != 1U) {
+        return -18;
+    }
+
+    /* Within grace window (2000 + 2999 < 5000): remains FREEZE_PENDING */
+    if (kira_w47_bg_fsm_step(&task, 76000, 4999ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FREEZE_PENDING || task.cgroup_frozen) {
+        return -19;
+    }
+
+    /* Grace window elapsed (5000 - 2000 >= 3000): transitions to FROZEN */
+    if (kira_w47_bg_fsm_step(&task, 76000, 5000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FROZEN || !task.cgroup_frozen || task.cpu_max_pct != 0U) {
+        return -20;
+    }
+
+    /* Thermal cools to FAIR and no freeze_requested: FROZEN -> THAWED -> RUNNING */
+    if (kira_w47_bg_fsm_step(&task, 62000, 6000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_THAWED || task.cgroup_frozen || task.cpu_max_pct != 30U) {
+        return -21;
+    }
+    if (kira_w47_bg_fsm_step(&task, 50000, 7000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_RUNNING || task.cgroup_frozen || task.cpu_max_pct != 50U) {
+        return -22;
+    }
+
+    /* 5. Early checkpoint_done completes FREEZE_PENDING -> FROZEN before grace expires */
+    task.freeze_requested = true;
+    if (kira_w47_bg_fsm_step(&task, 50000, 8000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FREEZE_PENDING) {
+        return -23;
+    }
+    task.checkpoint_done = true;
+    if (kira_w47_bg_fsm_step(&task, 50000, 8100ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FROZEN || !task.cgroup_frozen) {
+        return -24;
+    }
+
+    /* Thaw back to RUNNING, then verify FREEZE_PENDING cancellation */
+    task.freeze_requested = false;
+    if (kira_w47_bg_fsm_step(&task, 50000, 9000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_THAWED) {
+        return -25;
+    }
+    task.freeze_requested = true;
+    if (kira_w47_bg_fsm_step(&task, 50000, 9500ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FREEZE_PENDING) {
+        return -26;
+    }
+    task.freeze_requested = false;
+    if (kira_w47_bg_fsm_step(&task, 50000, 9600ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_THAWED || task.cgroup_frozen) {
+        return -27;
+    }
+
+    /* 6. Immediate freeze on CRITICAL thermal tier (bypasses FREEZE_PENDING) */
+    if (kira_w47_bg_fsm_step(&task, 50000, 10000ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_RUNNING) {
+        return -28;
+    }
+    if (kira_w47_bg_fsm_step(&task, 86000, 10100ULL) != KIRA_CG2_OK ||
+        task.state != KIRA_BG_FROZEN || !task.cgroup_frozen || task.cpu_max_pct != 0U) {
+        return -29;
+    }
+
+    return KIRA_CG2_OK;
 }

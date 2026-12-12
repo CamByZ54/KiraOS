@@ -228,6 +228,54 @@ int kira_metal_vk_derive_cache_key(const kira_metal_fn_entry_t *fn,
 /* Module self-test: returns 0 on pass, non-zero on failure */
 int kira_metal_vk_selftest(void);
 
+/*
+ * Wave 47 N204: Kira-Metal4-ShaderCache
+ * Content-addressed precompiled SPIR-V / Fossilize pipeline cache with
+ * atomic flock + O_NOFOLLOW .tmp + fsync + rename persistence.
+ */
+#define KIRA_W47_METAL4_CACHE_MAGIC     0x4B4D3443u /* "KM4C" */
+#define KIRA_W47_METAL4_CACHE_VERSION   1u
+#define KIRA_W47_METAL4_SPIRV_MAGIC     0x07230203u
+#define KIRA_W47_METAL4_CACHE_MAX_BYTES (1024u * 1024u) /* 1 MiB */
+#define KIRA_W47_METAL4_CACHE_MAX_WORDS (KIRA_W47_METAL4_CACHE_MAX_BYTES / sizeof(uint32_t))
+
+typedef struct kira_w47_metal4_cache_header {
+    uint32_t magic;        /* KIRA_W47_METAL4_CACHE_MAGIC ("KM4C") */
+    uint32_t version;      /* KIRA_W47_METAL4_CACHE_VERSION (1) */
+    uint32_t spirv_len;    /* Byte length of SPIR-V payload */
+    uint8_t  key_hash[32]; /* 256-bit content-addressed pipeline digest */
+    uint32_t crc32;        /* IEEE 802.3 CRC-32 of SPIR-V payload */
+} kira_w47_metal4_cache_header_t;
+
+typedef struct kira_w47_metal4_cache_entry {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t pipeline_key;
+    uint32_t spirv_words;
+    uint32_t payload_crc;
+} kira_w47_metal4_cache_entry_t;
+
+/* Deterministic 64-bit FNV-1a content address for MSL/SPIR-V + pipeline flags */
+uint64_t kira_w47_metal4_pipeline_key(const void *msl_or_spirv,
+                                      size_t len,
+                                      uint32_t pipeline_flags);
+
+/* Atomic flock + O_NOFOLLOW .tmp + fsync + rename SPIR-V cache store */
+int kira_w47_metal4_cache_store(const char *cache_dir,
+                                uint64_t key,
+                                const uint32_t *spirv,
+                                size_t word_count);
+
+/* Warm SPIR-V cache loader verifying magic, key, SPIR-V header, and CRC-32 */
+int kira_w47_metal4_cache_load(const char *cache_dir,
+                               uint64_t key,
+                               uint32_t *out_spirv,
+                               size_t max_words,
+                               size_t *out_words);
+
+/* Self-test: store -> warm load, corruption rejection, invalid SPIR-V rejection */
+int kira_w47_metal4_cache_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -66,6 +66,9 @@
 #include "kira_metal_vk.h"
 #include "kira_ipa.h"
 #include "kira_ios_sandbox.h"
+#include "kira_mach_bridge.h"
+#include "kira_vpn.h"
+#include "kira_cros_mvm.h"
 #include "kira_ios_uikit_bridge.h"
 #include "kira_t3_run_wiring.h"
 #include "kira_t3_w42_wiring.h"
@@ -7394,6 +7397,19 @@ int main(int argc, char **argv) {
         printf("[kira-run] Universal Runtime selftest (dyld_cache=%d shimdb=%d binderbox=%d): %s (rc=%d)\n",
                dyld_rc, shim_rc, bbox_rc, rt34_rc == 0 ? "PASS" : "FAIL", rt34_rc);
         if (rt34_rc != 0) return 1;
+
+        int w47_xpc_rc = kira_w47_mach_xpc_selftest();
+        int w47_m4_rc = kira_w47_metal4_cache_selftest();
+        int w47_ios_rc = kira_w47_ios_container_selftest();
+        int w47_vpn_rc = kira_w47_netext_vpn_selftest();
+        int w47_vfs_rc = kira_w47_virtiofs_sandbox_selftest();
+        int w47_gpu_rc = kira_w47_waydroid_gpufence_selftest();
+        int w47_t3_rc = (w47_xpc_rc == 0 && w47_m4_rc == 0 && w47_ios_rc == 0 &&
+                         w47_vpn_rc == 0 && w47_vfs_rc == 0 && w47_gpu_rc == 0) ? 0 : -1;
+        printf("[kira-run] RFC-W47-T3 Universal/Apple/Android/CrOS/VPN selftest (xpc=%d m4=%d ios=%d vpn=%d vfs=%d gpufence=%d): %s (rc=%d)\n",
+               w47_xpc_rc, w47_m4_rc, w47_ios_rc, w47_vpn_rc, w47_vfs_rc, w47_gpu_rc,
+               w47_t3_rc == 0 ? "PASS" : "FAIL", w47_t3_rc);
+        if (w47_t3_rc != 0) return 1;
 
         int gm_dc_rc = selftest_gamemode_renderer_and_suspend();
         printf("[kira-run] Low-RAM Dual-Core GameMode selftest (renderer auto/dxvk/wined3d + SIGSTOP/SIGCONT PID guard): %s (rc=%d)\n",

@@ -312,4 +312,45 @@ const char *kira_vpn_ks_mode_str(kira_vpn_killswitch_mode_t mode);
 const char *kira_vpn_action_str(kira_vpn_action_t action);
 const char *kira_vpn_reason_str(kira_vpn_reason_t reason);
 
+
+/* -------------------------------------------------------------------------
+ * Wave 47 N208: Kira-NetworkExtension-VPN (Per-App NetNS Tunnel & Kill-Switch)
+ * ------------------------------------------------------------------------- */
+
+typedef enum {
+    KIRA_W47_VPN_DOWN              = 0,
+    KIRA_W47_VPN_CONNECTING        = 1,
+    KIRA_W47_VPN_UP                = 2,
+    KIRA_W47_VPN_KILLSWITCH_LOCKED = 3
+} kira_w47_vpn_state_t;
+
+typedef struct kira_w47_netext_policy {
+    char     app_id[64];
+    char     bind_iface[16];
+    uint32_t netns_id;
+    uint8_t  state;
+    uint8_t  killswitch_enabled;
+    uint8_t  allow_lan_bypass;
+    uint64_t dropped_packets;
+} kira_w47_netext_policy_t;
+
+/* Initialize a per-app NetworkExtension VPN policy with strict validation. */
+int kira_w47_netext_init(kira_w47_netext_policy_t *pol,
+                         const char *app_id,
+                         const char *bind_iface,
+                         uint32_t netns_id,
+                         uint8_t killswitch);
+
+/* Transition tunnel state; automatically engages KILLSWITCH_LOCKED on UP->DOWN drop. */
+int kira_w47_netext_on_tunnel_event(kira_w47_netext_policy_t *pol,
+                                    uint8_t new_state);
+
+/* Fail-closed egress evaluation: returns 0 (ALLOW) or -EPERM (DROP). */
+int kira_w47_netext_eval_egress(kira_w47_netext_policy_t *pol,
+                                const char *egress_iface,
+                                uint8_t is_lan);
+
+/* Self-test verifying tunnel allow, bypass rejection, kill-switch lock, and iface validation. */
+int kira_w47_netext_vpn_selftest(void);
+
 #endif /* KIRA_VPN_H */

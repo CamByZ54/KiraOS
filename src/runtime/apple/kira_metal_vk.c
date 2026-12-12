@@ -1,6 +1,20 @@
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "kira_metal_vk.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static uint16_t rd_u16_le(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -464,12 +478,19 @@ int kira_metal_vk_derive_cache_key(const kira_metal_fn_entry_t *fn,
 
 int kira_metal_vk_selftest(void) {
     uint8_t mtlb[256];
-    kira_metal_mtlb_t lib;
+    kira_metal_mtlb_t *lib = calloc(1U, sizeof(*lib));
+    kira_metal_vk_layout_t *layout = calloc(1U, sizeof(*layout));
     kira_metal_binding_t bindings[4];
-    kira_metal_vk_layout_t layout;
     kira_metal_vk_barrier_t barrier;
     kira_metal_vk_cache_key_t k_sw, k_hw;
     size_t p;
+    int rc = KIRA_METAL_OK;
+
+    if (lib == NULL || layout == NULL) {
+        free(lib);
+        free(layout);
+        return -1;
+    }
 
     memset(mtlb, 0, sizeof(mtlb));
     wr_u32_le(mtlb + 0x00U, KIRA_METAL_MTLB_MAGIC);
@@ -497,21 +518,23 @@ int kira_metal_vk_selftest(void) {
     wr_u64_le(mtlb + p, 32U); p += 8U;
     wr_u32_le(mtlb + p, 0x54444E45U);          /* "ENDT" */
 
-    if (kira_metal_mtlb_parse(mtlb, sizeof(mtlb), &lib) != KIRA_METAL_OK ||
-        lib.fn_count != 1U || strcmp(lib.functions[0].name, "fragMain") != 0 ||
-        lib.functions[0].type != KIRA_METAL_FN_FRAGMENT) {
-        return -1;
+    if (kira_metal_mtlb_parse(mtlb, sizeof(mtlb), lib) != KIRA_METAL_OK ||
+        lib->fn_count != 1U || strcmp(lib->functions[0].name, "fragMain") != 0 ||
+        lib->functions[0].type != KIRA_METAL_FN_FRAGMENT) {
+        rc = -1;
+        goto done;
     }
 
     bindings[0] = (kira_metal_binding_t){ KIRA_METAL_RES_BUFFER, 0U, KIRA_SHADER_STAGE_FRAGMENT, 1U, false };
     bindings[1] = (kira_metal_binding_t){ KIRA_METAL_RES_TEXTURE, 2U, KIRA_SHADER_STAGE_FRAGMENT, 1U, false };
     bindings[2] = (kira_metal_binding_t){ KIRA_METAL_RES_SAMPLER, 1U, KIRA_SHADER_STAGE_FRAGMENT, 1U, false };
     bindings[3] = (kira_metal_binding_t){ KIRA_METAL_RES_ARG_BUFFER, 0U, KIRA_SHADER_STAGE_FRAGMENT, 1U, true };
-    if (kira_metal_vk_map_descriptors(bindings, 4U, &layout) != KIRA_METAL_OK ||
-        layout.api != KIRA_SHADER_API_METAL_VK ||
-        layout.set_counts[0] != 1U || layout.set_counts[1] != 1U ||
-        layout.set_counts[2] != 1U || layout.set_counts[3] != 1U) {
-        return -2;
+    if (kira_metal_vk_map_descriptors(bindings, 4U, layout) != KIRA_METAL_OK ||
+        layout->api != KIRA_SHADER_API_METAL_VK ||
+        layout->set_counts[0] != 1U || layout->set_counts[1] != 1U ||
+        layout->set_counts[2] != 1U || layout->set_counts[3] != 1U) {
+        rc = -2;
+        goto done;
     }
 
     if (kira_metal_vk_translate_barrier(KIRA_METAL_STAGE_COMPUTE, KIRA_METAL_ACCESS_WRITE,
@@ -519,21 +542,490 @@ int kira_metal_vk_selftest(void) {
                                         &barrier) != KIRA_METAL_OK ||
         barrier.src_stage_mask != KIRA_VK_STAGE2_COMPUTE_SHADER ||
         barrier.dst_access_mask != KIRA_VK_ACCESS2_SAMPLED_READ) {
-        return -3;
+        rc = -3;
+        goto done;
     }
 
-    if (kira_metal_vk_derive_cache_key(&lib.functions[0], &layout,
+    if (kira_metal_vk_derive_cache_key(&lib->functions[0], layout,
                                        KIRA_GPU_VENDOR_LLVMPIPE, 1U, "llvmpipe (LLVM 15)",
                                        &k_sw) != KIRA_METAL_OK ||
         !k_sw.llvmpipe_gl_fallback || k_sw.api != KIRA_SHADER_API_METAL_VK) {
-        return -4;
+        rc = -4;
+        goto done;
     }
-    if (kira_metal_vk_derive_cache_key(&lib.functions[0], &layout,
+    if (kira_metal_vk_derive_cache_key(&lib->functions[0], layout,
                                        0x1002U, 2401U, "RADV NAVI31",
                                        &k_hw) != KIRA_METAL_OK ||
         k_hw.llvmpipe_gl_fallback || k_hw.l1_fnv1a != k_sw.l1_fnv1a ||
         k_hw.l2_digest[0] == k_sw.l2_digest[0]) {
-        return -5;
+        rc = -5;
+        goto done;
     }
+done:
+    free(lib);
+    free(layout);
+    return rc;
+}
+
+/* ============================================================================
+ * Wave 47 N204: Kira-Metal4-ShaderCache
+ * Content-addressed precompiled SPIR-V / Fossilize pipeline cache (0 B .bss)
+ * ============================================================================ */
+
+#define KIRA_W47_M4_WIRE_HDR_SIZE 56U /* 24B entry + 32B key_hash */
+#define KIRA_W47_M4_CHUNK_WORDS   256U
+
+static uint32_t w47_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+    for (size_t i = 0U; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (unsigned bit = 0U; bit < 8U; bit++) {
+            uint32_t mask = -(crc & 1U);
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    return crc;
+}
+
+static uint32_t w47_crc32_spirv_words(const uint32_t *spirv, size_t word_count) {
+    uint32_t crc = 0xFFFFFFFFU;
+    uint8_t le[4];
+    for (size_t i = 0U; i < word_count; i++) {
+        wr_u32_le(le, spirv[i]);
+        crc = w47_crc32_update(crc, le, sizeof(le));
+    }
+    return ~crc;
+}
+
+static void w47_derive_key_hash(uint64_t key,
+                                uint32_t spirv_words,
+                                uint32_t payload_crc,
+                                uint8_t out_hash[32]) {
+    uint64_t st[4] = {
+        0x6A09E667F3BCC908ULL,
+        0xBB67AE8584CAA73BULL,
+        0x3C6EF372FE94F82BULL,
+        0xA54FF53A5F1D36F1ULL
+    };
+    mix_l2_word(st, (uint64_t)KIRA_W47_METAL4_CACHE_MAGIC);
+    mix_l2_word(st, key);
+    mix_l2_word(st, ((uint64_t)spirv_words << 32) | (uint64_t)payload_crc);
+    for (unsigned r = 0U; r < 4U; r++) {
+        mix_l2_word(st, key ^ ((uint64_t)r << 48));
+    }
+    for (size_t i = 0U; i < 4U; i++) {
+        wr_u64_le(out_hash + i * 8U, st[i]);
+    }
+}
+
+static bool w47_cache_dir_valid(const char *cache_dir) {
+    size_t len;
+    if (cache_dir == NULL || cache_dir[0] == '\0') {
+        return false;
+    }
+    len = strlen(cache_dir);
+    if (len == 0U || len >= 240U) {
+        return false;
+    }
+    if (strstr(cache_dir, "..") != NULL) {
+        return false;
+    }
+    for (size_t i = 0U; i < len; i++) {
+        if ((unsigned char)cache_dir[i] < 0x20U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int w47_write_all(int fd, const uint8_t *buf, size_t len) {
+    size_t off = 0U;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int w47_read_all(int fd, uint8_t *buf, size_t len) {
+    size_t off = 0U;
+    while (off < len) {
+        ssize_t n = read(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+uint64_t kira_w47_metal4_pipeline_key(const void *msl_or_spirv,
+                                      size_t len,
+                                      uint32_t pipeline_flags) {
+    uint64_t h = 14695981039346656037ULL; /* FNV-1a 64-bit offset basis */
+    uint8_t meta[16];
+
+    wr_u32_le(meta + 0U, KIRA_W47_METAL4_CACHE_MAGIC);
+    wr_u32_le(meta + 4U, pipeline_flags);
+    wr_u64_le(meta + 8U, (uint64_t)len);
+
+    h = fnv1a_update(h, meta, sizeof(meta));
+    if (msl_or_spirv != NULL && len > 0U) {
+        h = fnv1a_update(h, msl_or_spirv, len);
+    }
+    return h;
+}
+
+int kira_w47_metal4_cache_store(const char *cache_dir,
+                                uint64_t key,
+                                const uint32_t *spirv,
+                                size_t word_count) {
+    char lock_path[300];
+    char final_path[300];
+    char tmp_path[340];
+    uint8_t hdr[KIRA_W47_M4_WIRE_HDR_SIZE];
+    uint8_t chunk[KIRA_W47_M4_CHUNK_WORDS * 4U];
+    uint32_t payload_crc;
+    int lock_fd = -1;
+    int tmp_fd = -1;
+    int rc = KIRA_METAL_ERR_BAD_RECORD;
+    int n1, n2, n3;
+
+    if (!w47_cache_dir_valid(cache_dir) || spirv == NULL || word_count == 0U) {
+        return KIRA_METAL_ERR_ARGS;
+    }
+    if (word_count > KIRA_W47_METAL4_CACHE_MAX_WORDS) {
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+    if (spirv[0] != KIRA_W47_METAL4_SPIRV_MAGIC) {
+        return KIRA_METAL_ERR_MAGIC;
+    }
+
+    if (mkdir(cache_dir, 0700) != 0 && errno != EEXIST) {
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+
+    n1 = snprintf(lock_path, sizeof(lock_path), "%s/.km4c.lock", cache_dir);
+    n2 = snprintf(final_path, sizeof(final_path), "%s/km4c_%016llx.bin",
+                  cache_dir, (unsigned long long)key);
+    n3 = snprintf(tmp_path, sizeof(tmp_path), "%s/km4c_%016llx.tmp.%ld",
+                  cache_dir, (unsigned long long)key, (long)getpid());
+    if (n1 <= 0 || (size_t)n1 >= sizeof(lock_path) ||
+        n2 <= 0 || (size_t)n2 >= sizeof(final_path) ||
+        n3 <= 0 || (size_t)n3 >= sizeof(tmp_path)) {
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+
+    lock_fd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lock_fd < 0) {
+        return KIRA_METAL_ERR_BAD_RECORD;
+    }
+    while (flock(lock_fd, LOCK_EX) != 0) {
+        if (errno != EINTR) {
+            close(lock_fd);
+            return KIRA_METAL_ERR_BAD_RECORD;
+        }
+    }
+
+    (void)unlink(tmp_path);
+    tmp_fd = open(tmp_path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (tmp_fd < 0) {
+        rc = KIRA_METAL_ERR_BAD_RECORD;
+        goto out_unlock;
+    }
+
+    payload_crc = w47_crc32_spirv_words(spirv, word_count);
+    wr_u32_le(hdr + 0U, KIRA_W47_METAL4_CACHE_MAGIC);
+    wr_u32_le(hdr + 4U, KIRA_W47_METAL4_CACHE_VERSION);
+    wr_u64_le(hdr + 8U, key);
+    wr_u32_le(hdr + 16U, (uint32_t)word_count);
+    wr_u32_le(hdr + 20U, payload_crc);
+    w47_derive_key_hash(key, (uint32_t)word_count, payload_crc, hdr + 24U);
+
+    if (w47_write_all(tmp_fd, hdr, sizeof(hdr)) != 0) {
+        rc = KIRA_METAL_ERR_TRUNCATED;
+        goto out_cleanup_tmp;
+    }
+
+    for (size_t off = 0U; off < word_count; off += KIRA_W47_M4_CHUNK_WORDS) {
+        size_t batch = word_count - off;
+        if (batch > KIRA_W47_M4_CHUNK_WORDS) {
+            batch = KIRA_W47_M4_CHUNK_WORDS;
+        }
+        for (size_t i = 0U; i < batch; i++) {
+            wr_u32_le(chunk + i * 4U, spirv[off + i]);
+        }
+        if (w47_write_all(tmp_fd, chunk, batch * 4U) != 0) {
+            rc = KIRA_METAL_ERR_TRUNCATED;
+            goto out_cleanup_tmp;
+        }
+    }
+
+    if (fsync(tmp_fd) != 0) {
+        rc = KIRA_METAL_ERR_BAD_RECORD;
+        goto out_cleanup_tmp;
+    }
+    if (close(tmp_fd) != 0) {
+        tmp_fd = -1;
+        rc = KIRA_METAL_ERR_BAD_RECORD;
+        goto out_unlink_tmp;
+    }
+    tmp_fd = -1;
+
+    if (rename(tmp_path, final_path) != 0) {
+        rc = KIRA_METAL_ERR_BAD_RECORD;
+        goto out_unlink_tmp;
+    }
+
+    rc = KIRA_METAL_OK;
+    goto out_unlock;
+
+out_cleanup_tmp:
+    if (tmp_fd >= 0) {
+        (void)close(tmp_fd);
+        tmp_fd = -1;
+    }
+out_unlink_tmp:
+    (void)unlink(tmp_path);
+out_unlock:
+    (void)flock(lock_fd, LOCK_UN);
+    (void)close(lock_fd);
+    return rc;
+}
+
+int kira_w47_metal4_cache_load(const char *cache_dir,
+                               uint64_t key,
+                               uint32_t *out_spirv,
+                               size_t max_words,
+                               size_t *out_words) {
+    char final_path[300];
+    uint8_t hdr[KIRA_W47_M4_WIRE_HDR_SIZE];
+    uint8_t expected_hash[32];
+    uint8_t chunk[KIRA_W47_M4_CHUNK_WORDS * 4U];
+    kira_w47_metal4_cache_entry_t entry;
+    struct stat st;
+    uint32_t crc;
+    uint64_t expected_size;
+    int fd = -1;
+    int n;
+
+    if (out_words != NULL) {
+        *out_words = 0U;
+    }
+    if (!w47_cache_dir_valid(cache_dir) || out_spirv == NULL ||
+        max_words == 0U || out_words == NULL) {
+        return KIRA_METAL_ERR_ARGS;
+    }
+
+    n = snprintf(final_path, sizeof(final_path), "%s/km4c_%016llx.bin",
+                 cache_dir, (unsigned long long)key);
+    if (n <= 0 || (size_t)n >= sizeof(final_path)) {
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+
+    fd = open(final_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < (off_t)KIRA_W47_M4_WIRE_HDR_SIZE) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_TRUNCATED;
+    }
+
+    if (w47_read_all(fd, hdr, sizeof(hdr)) != 0) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_TRUNCATED;
+    }
+
+    entry.magic        = rd_u32_le(hdr + 0U);
+    entry.version      = rd_u32_le(hdr + 4U);
+    entry.pipeline_key = rd_u64_le(hdr + 8U);
+    entry.spirv_words  = rd_u32_le(hdr + 16U);
+    entry.payload_crc  = rd_u32_le(hdr + 20U);
+
+    if (entry.magic != KIRA_W47_METAL4_CACHE_MAGIC) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_MAGIC;
+    }
+    if (entry.version != KIRA_W47_METAL4_CACHE_VERSION ||
+        entry.pipeline_key != key) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_BAD_RECORD;
+    }
+    if (entry.spirv_words == 0U ||
+        entry.spirv_words > KIRA_W47_METAL4_CACHE_MAX_WORDS) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_BOUNDS;
+    }
+    if ((size_t)entry.spirv_words > max_words) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_OVERFLOW;
+    }
+
+    expected_size = (uint64_t)KIRA_W47_M4_WIRE_HDR_SIZE +
+                    (uint64_t)entry.spirv_words * 4ULL;
+    if ((uint64_t)st.st_size != expected_size) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_TRUNCATED;
+    }
+
+    w47_derive_key_hash(entry.pipeline_key, entry.spirv_words,
+                        entry.payload_crc, expected_hash);
+    if (memcmp(hdr + 24U, expected_hash, sizeof(expected_hash)) != 0) {
+        (void)close(fd);
+        return KIRA_METAL_ERR_BAD_RECORD;
+    }
+
+    crc = 0xFFFFFFFFU;
+    for (size_t off = 0U; off < (size_t)entry.spirv_words; off += KIRA_W47_M4_CHUNK_WORDS) {
+        size_t batch = (size_t)entry.spirv_words - off;
+        if (batch > KIRA_W47_M4_CHUNK_WORDS) {
+            batch = KIRA_W47_M4_CHUNK_WORDS;
+        }
+        if (w47_read_all(fd, chunk, batch * 4U) != 0) {
+            (void)close(fd);
+            memset(out_spirv, 0, (size_t)entry.spirv_words * sizeof(uint32_t));
+            return KIRA_METAL_ERR_TRUNCATED;
+        }
+        crc = w47_crc32_update(crc, chunk, batch * 4U);
+        for (size_t i = 0U; i < batch; i++) {
+            out_spirv[off + i] = rd_u32_le(chunk + i * 4U);
+        }
+    }
+    (void)close(fd);
+
+    if ((~crc) != entry.payload_crc) {
+        memset(out_spirv, 0, (size_t)entry.spirv_words * sizeof(uint32_t));
+        return KIRA_METAL_ERR_BAD_RECORD;
+    }
+    if (out_spirv[0] != KIRA_W47_METAL4_SPIRV_MAGIC) {
+        memset(out_spirv, 0, (size_t)entry.spirv_words * sizeof(uint32_t));
+        return KIRA_METAL_ERR_MAGIC;
+    }
+
+    *out_words = (size_t)entry.spirv_words;
     return KIRA_METAL_OK;
+}
+
+int kira_w47_metal4_cache_selftest(void) {
+    char dir[128];
+    char entry_path[300];
+    char lock_path[300];
+    uint32_t valid_spirv[16] = {
+        KIRA_W47_METAL4_SPIRV_MAGIC,
+        0x00010500U, 0x0008000AU, 0x00000010U,
+        0x00000000U, 0x00020011U, 0x00000001U, 0x0003000EU,
+        0x00000000U, 0x00000001U, 0x0005000FU, 0x00000004U,
+        0x00000004U, 0x6E69616DU, 0x00000000U, 0x000100FD
+    };
+    uint32_t bad_spirv[4] = { 0xDEADBEEFU, 1U, 2U, 3U };
+    uint32_t loaded[16];
+    size_t loaded_words = 0U;
+    uint64_t k1, k2, k3;
+    int rc = 0;
+    int fd;
+
+    if (snprintf(dir, sizeof(dir), "/tmp/kira_w47_m4_cache_%ld", (long)getpid()) <= 0) {
+        return -1;
+    }
+    if (snprintf(lock_path, sizeof(lock_path), "%s/.km4c.lock", dir) <= 0) {
+        return -2;
+    }
+
+    /* 1. Deterministic FNV-1a pipeline key */
+    k1 = kira_w47_metal4_pipeline_key(valid_spirv, sizeof(valid_spirv), 0x01U);
+    k2 = kira_w47_metal4_pipeline_key(valid_spirv, sizeof(valid_spirv), 0x01U);
+    k3 = kira_w47_metal4_pipeline_key(valid_spirv, sizeof(valid_spirv), 0x02U);
+    if (k1 == 0ULL || k1 != k2 || k1 == k3) {
+        return -3;
+    }
+
+    if (snprintf(entry_path, sizeof(entry_path), "%s/km4c_%016llx.bin",
+                 dir, (unsigned long long)k1) <= 0) {
+        return -4;
+    }
+
+    /* 2. Reject invalid cache_dir (.. and empty) and invalid SPIR-V magic */
+    if (kira_w47_metal4_cache_store("", k1, valid_spirv, 16U) == KIRA_METAL_OK ||
+        kira_w47_metal4_cache_store("/tmp/../tmp/bad_km4c", k1, valid_spirv, 16U) == KIRA_METAL_OK ||
+        kira_w47_metal4_cache_store(dir, k1, bad_spirv, 4U) != KIRA_METAL_ERR_MAGIC ||
+        kira_w47_metal4_cache_store(dir, k1, valid_spirv, KIRA_W47_METAL4_CACHE_MAX_WORDS + 1U) != KIRA_METAL_ERR_BOUNDS) {
+        rc = -5;
+        goto cleanup;
+    }
+
+    /* 3. Store -> warm load round-trip */
+    if (kira_w47_metal4_cache_store(dir, k1, valid_spirv, 16U) != KIRA_METAL_OK) {
+        rc = -6;
+        goto cleanup;
+    }
+    memset(loaded, 0, sizeof(loaded));
+    if (kira_w47_metal4_cache_load(dir, k1, loaded, 16U, &loaded_words) != KIRA_METAL_OK ||
+        loaded_words != 16U ||
+        memcmp(loaded, valid_spirv, sizeof(valid_spirv)) != 0) {
+        rc = -7;
+        goto cleanup;
+    }
+
+    /* 4. Corruption rejection (flip a payload byte) */
+    fd = open(entry_path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        rc = -8;
+        goto cleanup;
+    }
+    {
+        uint8_t b = 0U;
+        if (lseek(fd, (off_t)(KIRA_W47_M4_WIRE_HDR_SIZE + 8U), SEEK_SET) < 0 ||
+            read(fd, &b, 1U) != 1) {
+            (void)close(fd);
+            rc = -9;
+            goto cleanup;
+        }
+        b ^= 0x5AU;
+        if (lseek(fd, (off_t)(KIRA_W47_M4_WIRE_HDR_SIZE + 8U), SEEK_SET) < 0 ||
+            write(fd, &b, 1U) != 1) {
+            (void)close(fd);
+            rc = -10;
+            goto cleanup;
+        }
+        (void)close(fd);
+    }
+    if (kira_w47_metal4_cache_load(dir, k1, loaded, 16U, &loaded_words) != KIRA_METAL_ERR_BAD_RECORD ||
+        loaded_words != 0U) {
+        rc = -11;
+        goto cleanup;
+    }
+
+    /* 5. Truncation rejection */
+    if (truncate(entry_path, (off_t)(KIRA_W47_M4_WIRE_HDR_SIZE + 4U)) != 0) {
+        rc = -12;
+        goto cleanup;
+    }
+    if (kira_w47_metal4_cache_load(dir, k1, loaded, 16U, &loaded_words) != KIRA_METAL_ERR_TRUNCATED ||
+        loaded_words != 0U) {
+        rc = -13;
+        goto cleanup;
+    }
+
+cleanup:
+    (void)unlink(entry_path);
+    (void)unlink(lock_path);
+    (void)rmdir(dir);
+    return rc;
 }

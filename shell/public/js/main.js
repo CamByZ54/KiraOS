@@ -157,8 +157,9 @@ export const api = {
     return requestJSON('/api/shader-cache');
   },
 
-  runPlan(target = 'Cyberpunk2077.exe') {
-    const params = new URLSearchParams({ target: String(target) });
+  runPlan(target = '/system/bin/kira-init') {
+    const cleanTarget = String(target || '/system/bin/kira-init').trim();
+    const params = new URLSearchParams({ target: cleanTarget });
     return requestJSON(`/api/run-plan?${params.toString()}`);
   },
 

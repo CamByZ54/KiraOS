@@ -5195,6 +5195,12 @@ static int cmd_selftest(void) {
     }
     printf("[kira-ctl] RFC-W33-T1 APPLE-AUDIT PASS\n");
     if (kira_ctl_w39_selftest() != 0) return 1;
+    extern int kira_w47_keychain_selftest(void);
+    if (kira_w47_keychain_selftest() != 0) {
+        fprintf(stderr, "[kira-ctl] SELFTEST FAIL: RFC-W47-T1 N207 keychain selftest failed\n");
+        return 1;
+    }
+    printf("[kira-ctl] RFC-W47-T1 PASS (N207_keychain_passkey=ok)\n");
 
     printf("[kira-ctl] SELFTEST PASS (status + security-audit + run-plan game.exe + doctor + hardware-telemetry + ota-status + ota-rollback + [::1] Host + RFC9112 headers + http_recv_deadline + token-ct + token-ws-reject + memzero + service-name + --json)\n");
     return 0;

@@ -188,13 +188,40 @@ int kira_vis_trim_pid_advise(int pidfd, pid_t pid, uint64_t expected_starttime,
 int kira_visitrim_selftest(void) {
     int fd = -1;
     void *map = NULL;
-    if (kira_vis_shm_create_sealed("kira_vis_st", 4096U, &fd, &map) != 0) return -1;
-    if (ftruncate(fd, 8192) == 0) { munmap(map, 4096U); close(fd); return -2; }
+    int rc = kira_vis_shm_create_sealed("kira_vis_st", 4096U, &fd, &map);
+    if (rc != 0) {
+        fprintf(stderr, "[kira-visitrim] selftest subcheck -1 failed: kira_vis_shm_create_sealed rc=%d (%s)\n",
+                rc, strerror(-rc));
+        return -1;
+    }
+    errno = 0;
+    if (ftruncate(fd, 8192) == 0) {
+        fprintf(stderr, "[kira-visitrim] selftest subcheck -2 failed: F_SEAL_GROW did not block ftruncate (errno=%d)\n",
+                errno);
+        munmap(map, 4096U);
+        close(fd);
+        return -2;
+    }
     kira_vis_ledger_page_t *pg = (kira_vis_ledger_page_t *)map;
     uint64_t st = 0U;
     pid_t me = getpid();
-    if (kira_vis_read_proc_starttime(me, &st) != 0 || st == 0U) {
-        munmap(map, 4096U); close(fd); return -3;
+    bool proc_available = true;
+    int st_rc = kira_vis_read_proc_starttime(me, &st);
+    if (st_rc == -ENOENT || st_rc == -ENOSYS || st_rc == -EPERM) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest: /proc/%d/stat unavailable (rc=%d, errno=%d: %s); "
+                "using synthetic starttime in unmounted-proc chroot\n",
+                (int)me, st_rc, -st_rc, strerror(-st_rc));
+        proc_available = false;
+        st = 12345U;
+    } else if (st_rc != 0 || st == 0U) {
+        int err = (st_rc < 0) ? -st_rc : 0;
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -3 failed: kira_vis_read_proc_starttime(pid=%d) rc=%d st=%llu (errno=%d: %s)\n",
+                (int)me, st_rc, (unsigned long long)st, err, strerror(err));
+        munmap(map, 4096U);
+        close(fd);
+        return -3;
     }
     pg->magic = KIRA_VIS_SHM_MAGIC;
     pg->slot_count = 1U;
@@ -205,29 +232,79 @@ int kira_visitrim_selftest(void) {
     atomic_store_explicit(&pg->seq, 2U, memory_order_release);
     kira_vis_slot_t snap[4];
     size_t n = 0U;
-    if (kira_vis_read_vis_snapshot(pg, snap, 4U, &n) != 0 || n != 1U || snap[0].pid != (int32_t)me) {
-        munmap(map, 4096U); close(fd); return -4;
+    rc = kira_vis_read_vis_snapshot(pg, snap, 4U, &n);
+    if (rc != 0 || n != 1U || snap[0].pid != (int32_t)me) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -4 failed: kira_vis_read_vis_snapshot rc=%d n=%zu pid=%d expected=%d\n",
+                rc, n, (n > 0U) ? (int)snap[0].pid : -1, (int)me);
+        munmap(map, 4096U);
+        close(fd);
+        return -4;
     }
     atomic_store_explicit(&pg->seq, 3U, memory_order_release);
-    if (kira_vis_read_vis_snapshot(pg, snap, 4U, &n) != -EAGAIN) {
-        munmap(map, 4096U); close(fd); return -5;
+    rc = kira_vis_read_vis_snapshot(pg, snap, 4U, &n);
+    if (rc != -EAGAIN) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -5 failed: odd seqlock expected -EAGAIN (-%d), got rc=%d\n",
+                EAGAIN, rc);
+        munmap(map, 4096U);
+        close(fd);
+        return -5;
     }
     munmap(map, 4096U);
     close(fd);
     kira_ai_phase_page_t aip = { .magic = KIRA_VIS_SHM_MAGIC, .phase = KIRA_AI_PHASE_PREFILL };
     atomic_init(&aip.seq, 4U);
     kira_ai_phase_page_t aout;
-    if (kira_vis_read_ai_phase(&aip, &aout) != 0 || aout.phase != KIRA_AI_PHASE_PREFILL) return -6;
+    rc = kira_vis_read_ai_phase(&aip, &aout);
+    if (rc != 0 || aout.phase != KIRA_AI_PHASE_PREFILL) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -6 failed: kira_vis_read_ai_phase rc=%d phase=%u\n",
+                rc, aout.phase);
+        return -6;
+    }
     uint64_t adv = 99U;
     kira_vis_slot_t foc = snap[0];
     foc.vis_state = KIRA_VIS_FOCUSED;
-    if (kira_vis_trim_pid_advise(-1, me, st, 5000U, &foc, KIRA_AI_PHASE_IDLE, &adv) != 0 || adv != 0U)
+    rc = kira_vis_trim_pid_advise(-1, me, st, 5000U, &foc, KIRA_AI_PHASE_IDLE, &adv);
+    if (rc != 0 || adv != 0U) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -7 failed: focused bypass rc=%d adv=%llu\n",
+                rc, (unsigned long long)adv);
         return -7;
-    if (kira_vis_trim_pid_advise(-1, me, st, 2500U, &snap[0], KIRA_AI_PHASE_IDLE, &adv) != 0)
+    }
+    rc = kira_vis_trim_pid_advise(-1, me, st, 2500U, &snap[0], KIRA_AI_PHASE_IDLE, &adv);
+    if (rc != 0) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -8 failed: refault hysteresis bypass rc=%d\n",
+                rc);
         return -8;
-    if (kira_vis_trim_pid_advise(-1, me, st + 1U, 5000U, &snap[0], KIRA_AI_PHASE_IDLE, &adv) != -ESRCH)
+    }
+    rc = kira_vis_trim_pid_advise(-1, me, st + 1U, 5000U, &snap[0], KIRA_AI_PHASE_IDLE, &adv);
+    if (rc != -ESRCH) {
+        fprintf(stderr,
+                "[kira-visitrim] selftest subcheck -9 failed: starttime mismatch expected -ESRCH (-%d), got rc=%d\n",
+                ESRCH, rc);
         return -9;
-    if (kira_vis_trim_pid_advise(-1, me, st, 5000U, &snap[0], KIRA_AI_PHASE_PREFILL, &adv) != 0)
-        return -10;
+    }
+    rc = kira_vis_trim_pid_advise(-1, me, st, 5000U, &snap[0], KIRA_AI_PHASE_PREFILL, &adv);
+    if (proc_available) {
+        if (rc != 0) {
+            fprintf(stderr,
+                    "[kira-visitrim] selftest subcheck -10 failed: live prefill advise rc=%d (errno=%d: %s)\n",
+                    rc, (rc < 0) ? -rc : 0, (rc < 0) ? strerror(-rc) : "ok");
+            return -10;
+        }
+    } else {
+        if (rc != -ESRCH) {
+            fprintf(stderr,
+                    "[kira-visitrim] selftest subcheck -10 failed: unmounted-proc fail-closed expected -ESRCH (-%d), got rc=%d\n",
+                    ESRCH, rc);
+            return -10;
+        }
+        fprintf(stderr,
+                "[kira-visitrim] selftest: skipped live /proc starttime match check (unmounted /proc; verified fail-closed rc=%d)\n",
+                rc);
+    }
     return 0;
 }

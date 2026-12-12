@@ -190,6 +190,37 @@ uint64_t kira_mvm_balloon_step(kira_mvm_balloon_t *balloon);
 /* Self-contained unit test suite; returns 0 on PASS, negative on FAIL. */
 int kira_mvm_selftest(void);
 
+/*
+ * Wave 47 N211 Kira-CrOS-VirtioFS-Sandbox
+ *
+ * Unprivileged virtiofsd sandbox configuration validator:
+ *   - Enforces absolute shared_dir with no '..' traversal and blocks
+ *     sensitive host roots ('/', '/etc', '/proc', '/sys', '/dev', '/root')
+ *   - Enforces non-empty UID/GID maps without uint32_t wraparound and
+ *     strictly rejects mapping host root (host_id == 0)
+ *   - Mandates both Landlock and Seccomp enforcement
+ */
+typedef struct kira_w47_virtiofs_idmap {
+    uint32_t guest_id;
+    uint32_t host_id;
+    uint32_t count;
+} kira_w47_virtiofs_idmap_t;
+
+typedef struct kira_w47_virtiofs_cfg {
+    char shared_dir[256];
+    kira_w47_virtiofs_idmap_t uid_map;
+    kira_w47_virtiofs_idmap_t gid_map;
+    uint8_t landlock_enforced;
+    uint8_t seccomp_enforced;
+    uint8_t read_only;
+} kira_w47_virtiofs_cfg_t;
+
+/* Validate unprivileged virtiofs sandbox configuration; returns 0 on PASS, negative on error. */
+int kira_w47_virtiofs_validate_cfg(const kira_w47_virtiofs_cfg_t *cfg);
+
+/* Self-test suite for N211 virtiofs sandbox validation; returns 0 on PASS, negative on FAIL. */
+int kira_w47_virtiofs_sandbox_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

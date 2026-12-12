@@ -1,5 +1,5 @@
 CC := gcc
-CFLAGS := -std=c11 -O2 -D_FORTIFY_SOURCE=3 -Wall -Wextra -Werror -Iinclude -ffunction-sections -fdata-sections -fstack-protector-strong -fstack-clash-protection -ftrivial-auto-var-init=zero
+CFLAGS := -std=c11 -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wvla -Wall -Wextra -Werror -Iinclude -ffunction-sections -fdata-sections -fstack-protector-strong -fstack-clash-protection -ftrivial-auto-var-init=zero
 ARCH := $(shell uname -m)
 ifeq ($(ARCH),x86_64)
 CFLAGS += -fcf-protection=full -Wl,-z,ibt,-z,shstk

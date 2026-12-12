@@ -1660,6 +1660,50 @@ run_verify_tree() {
   echo "[KiraOS ISO] Tree verification PASSED: ${iso_root}"
 }
 
+CHROOT_MOUNTS_ACTIVE=0
+
+is_path_mounted() {
+  local target="$1"
+  if command -v mountpoint >/dev/null 2>&1; then
+    mountpoint -q -- "${target}" 2>/dev/null
+  elif [[ -r /proc/mounts ]]; then
+    grep -qs -- " ${target} " /proc/mounts
+  else
+    return 1
+  fi
+}
+
+mount_chroot_pseudofs() {
+  local rootfs="${1:-${ROOTFS:-}}"
+  [[ -n "${rootfs}" && -d "${rootfs}" ]] || return 0
+
+  CHROOT_MOUNTS_ACTIVE=1
+  mkdir -p "${rootfs}/proc" "${rootfs}/dev" 2>/dev/null || true
+
+  if ! is_path_mounted "${rootfs}/proc"; then
+    mount --bind /proc "${rootfs}/proc" 2>/dev/null || true
+  fi
+  if ! is_path_mounted "${rootfs}/dev"; then
+    mount --bind /dev "${rootfs}/dev" 2>/dev/null || true
+  fi
+}
+
+cleanup_chroot_mounts() {
+  local rootfs="${1:-${ROOTFS:-}}"
+  (( CHROOT_MOUNTS_ACTIVE == 1 )) || return 0
+  if [[ -n "${rootfs}" && -d "${rootfs}" ]]; then
+    local mp
+    for mp in "${rootfs}/dev" "${rootfs}/proc"; do
+      if is_path_mounted "${mp}"; then
+        umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true
+      fi
+    done
+  fi
+  CHROOT_MOUNTS_ACTIVE=0
+}
+
+trap cleanup_chroot_mounts EXIT
+
 run_full_iso_build() {
   local tool_missing=0
   local iso_parent check_path p
@@ -1740,12 +1784,14 @@ run_full_iso_build() {
   stage_kira_overlay "${ROOTFS}"
 
   echo "[KiraOS ISO] Step 3b: Verifying target Bookworm GLIBC ABI compatibility inside chroot..."
+  mount_chroot_pseudofs "${ROOTFS}"
   chroot "${ROOTFS}" /system/bin/kira-init --selftest
   chroot "${ROOTFS}" /system/bin/kira-ctl w45-status --json >/dev/null 2>&1 || chroot "${ROOTFS}" /system/bin/kira-ctl --help >/dev/null
   chroot "${ROOTFS}" /system/bin/kira-ai --w42-selftest
   chroot "${ROOTFS}" /system/bin/kira-run --w42-selftest
   chroot "${ROOTFS}" /system/bin/kira-pkg --help >/dev/null
   chroot "${ROOTFS}" /system/bin/kira-compositor --selftest
+  cleanup_chroot_mounts "${ROOTFS}"
   echo "[KiraOS ISO] Step 3b PASS: All 6 KiraOS binaries executed cleanly inside Debian bookworm rootfs."
 
   echo "[KiraOS ISO] Step 4: Packing immutable ${ROOTFS_FMT} rootfs & UEFI ISO..."

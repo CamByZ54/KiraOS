@@ -773,3 +773,174 @@ int kira_prov_gate_selftest(void) {
     kira_secure_zero(seed, sizeof(seed));
     return 0;
 }
+
+/* ---- N200 Kira-AppCertSign: Multi-OS Binary Format & Cert Policy Gate ---- */
+
+kira_w47_bin_fmt_t kira_w47_detect_bin_fmt(const uint8_t *hdr, size_t len) {
+    if (hdr == NULL || len < 2u) {
+        return KIRA_FMT_UNKNOWN;
+    }
+
+    /* PE/COFF: DOS MZ stub ("MZ") or raw PE signature ("PE\0\0"). */
+    if (hdr[0] == (uint8_t)'M' && hdr[1] == (uint8_t)'Z') {
+        return KIRA_FMT_PE;
+    }
+    if (len < 4u) {
+        return KIRA_FMT_UNKNOWN;
+    }
+    if (hdr[0] == (uint8_t)'P' && hdr[1] == (uint8_t)'E' &&
+        hdr[2] == 0x00u && hdr[3] == 0x00u) {
+        return KIRA_FMT_PE;
+    }
+
+    /* ELF: 0x7F 'E' 'L' 'F' */
+    if (hdr[0] == 0x7Fu && hdr[1] == (uint8_t)'E' &&
+        hdr[2] == (uint8_t)'L' && hdr[3] == (uint8_t)'F') {
+        return KIRA_FMT_ELF;
+    }
+
+    /* APK (ZIP local file header): 'P' 'K' 0x03 0x04 */
+    if (hdr[0] == (uint8_t)'P' && hdr[1] == (uint8_t)'K' &&
+        hdr[2] == 0x03u && hdr[3] == 0x04u) {
+        return KIRA_FMT_APK;
+    }
+
+    /* Mach-O: 32-bit, 64-bit, or Universal/Fat (big-endian or little-endian). */
+    uint32_t m_le = get_u32_le(hdr);
+    if (m_le == 0xFEEDFACEu || m_le == 0xCEFAEDFEu ||
+        m_le == 0xFEEDFACFu || m_le == 0xCFFAEDFEu ||
+        m_le == 0xCAFEBABEu || m_le == 0xBEBAFECAu ||
+        m_le == 0xCAFEBABFu || m_le == 0xBFBAFECAu) {
+        return KIRA_FMT_MACHO;
+    }
+
+    return KIRA_FMT_UNKNOWN;
+}
+
+int kira_w47_verify_appcert(const kira_w47_cert_policy_t *pol,
+                            const uint8_t presented_fp[32],
+                            uint32_t presented_epoch,
+                            uint64_t now_s) {
+    if (pol == NULL || presented_fp == NULL) {
+        return KIRA_PROV_ERR_INVALID_ARG;
+    }
+    if (pol->not_before_s > pol->not_after_s) {
+        return KIRA_PROV_ERR_MALFORMED;
+    }
+    if (is_zero_pk(pol->pinned_fp)) {
+        return KIRA_PROV_ERR_SIG_INVALID;
+    }
+    if (presented_epoch < pol->min_revocation_epoch) {
+        return KIRA_PROV_ERR_EPOCH_ROLLBACK;
+    }
+    if (now_s < pol->not_before_s) {
+        return KIRA_PROV_ERR_NOT_YET_VALID;
+    }
+    if (now_s > pol->not_after_s) {
+        return KIRA_PROV_ERR_EXPIRED;
+    }
+    if (kira_ct_memcmp(pol->pinned_fp, presented_fp, KIRA_PROV_SHA256_LEN) != 0) {
+        return KIRA_PROV_ERR_SIG_INVALID;
+    }
+    return KIRA_PROV_OK;
+}
+
+int kira_w47_appcert_selftest(void) {
+    static const uint8_t k_elf_hdr[4]      = { 0x7Fu, 'E', 'L', 'F' };
+    static const uint8_t k_pe_hdr[4]       = { 'M', 'Z', 0x90u, 0x00u };
+    static const uint8_t k_macho64_hdr[4]  = { 0xCFu, 0xFAu, 0xEDu, 0xFEu };
+    static const uint8_t k_macho32_hdr[4]  = { 0xFEu, 0xEDu, 0xFAu, 0xCEu };
+    static const uint8_t k_machofat_hdr[4] = { 0xCAu, 0xFEu, 0xBAu, 0xBEu };
+    static const uint8_t k_apk_hdr[4]      = { 'P', 'K', 0x03u, 0x04u };
+    static const uint8_t k_bad_hdr[4]      = { 0x00u, 0x11u, 0x22u, 0x33u };
+
+    /* 1. Multi-OS magic-byte detection */
+    if (kira_w47_detect_bin_fmt(k_elf_hdr, sizeof(k_elf_hdr)) != KIRA_FMT_ELF) {
+        return -1;
+    }
+    if (kira_w47_detect_bin_fmt(k_pe_hdr, sizeof(k_pe_hdr)) != KIRA_FMT_PE) {
+        return -2;
+    }
+    if (kira_w47_detect_bin_fmt(k_macho64_hdr, sizeof(k_macho64_hdr)) != KIRA_FMT_MACHO ||
+        kira_w47_detect_bin_fmt(k_macho32_hdr, sizeof(k_macho32_hdr)) != KIRA_FMT_MACHO ||
+        kira_w47_detect_bin_fmt(k_machofat_hdr, sizeof(k_machofat_hdr)) != KIRA_FMT_MACHO) {
+        return -3;
+    }
+    if (kira_w47_detect_bin_fmt(k_apk_hdr, sizeof(k_apk_hdr)) != KIRA_FMT_APK) {
+        return -4;
+    }
+    if (kira_w47_detect_bin_fmt(k_bad_hdr, sizeof(k_bad_hdr)) != KIRA_FMT_UNKNOWN ||
+        kira_w47_detect_bin_fmt(k_elf_hdr, 3u) != KIRA_FMT_UNKNOWN ||
+        kira_w47_detect_bin_fmt(NULL, 4u) != KIRA_FMT_UNKNOWN) {
+        return -5;
+    }
+
+    /* 2. Pinned certificate policy setup */
+    kira_w47_cert_policy_t pol;
+    memset(&pol, 0, sizeof(pol));
+    uint8_t fp_good[KIRA_PROV_SHA256_LEN];
+    uint8_t fp_bad[KIRA_PROV_SHA256_LEN];
+    for (size_t i = 0u; i < KIRA_PROV_SHA256_LEN; i++) {
+        fp_good[i] = (uint8_t)(0x3Cu ^ (uint8_t)(i * 7u + 1u));
+        fp_bad[i]  = fp_good[i];
+    }
+    fp_bad[31] ^= 0x01u;
+
+    memcpy(pol.pinned_fp, fp_good, KIRA_PROV_SHA256_LEN);
+    pol.min_revocation_epoch = 10u;
+    pol.not_before_s         = 1700000000ULL;
+    pol.not_after_s          = 1900000000ULL;
+
+    /* 3. Pinned cert pass */
+    if (kira_w47_verify_appcert(&pol, fp_good, 10u, 1800000000ULL) != KIRA_PROV_OK ||
+        kira_w47_verify_appcert(&pol, fp_good, 12u, 1700000000ULL) != KIRA_PROV_OK ||
+        kira_w47_verify_appcert(&pol, fp_good, 12u, 1900000000ULL) != KIRA_PROV_OK) {
+        return -6;
+    }
+
+    /* 4. Pinned cert mismatch fail */
+    if (kira_w47_verify_appcert(&pol, fp_bad, 10u, 1800000000ULL) != KIRA_PROV_ERR_SIG_INVALID) {
+        return -7;
+    }
+
+    /* 5. Revoked epoch rejection */
+    if (kira_w47_verify_appcert(&pol, fp_good, 9u, 1800000000ULL) != KIRA_PROV_ERR_EPOCH_ROLLBACK) {
+        return -8;
+    }
+
+    /* 6. Expired cert rejection */
+    if (kira_w47_verify_appcert(&pol, fp_good, 10u, 1900000001ULL) != KIRA_PROV_ERR_EXPIRED) {
+        return -9;
+    }
+
+    /* 7. Future (not-yet-valid) cert rejection */
+    if (kira_w47_verify_appcert(&pol, fp_good, 10u, 1699999999ULL) != KIRA_PROV_ERR_NOT_YET_VALID) {
+        return -10;
+    }
+
+    /* 8. Invalid window (not_before_s > not_after_s) rejection */
+    kira_w47_cert_policy_t bad_win = pol;
+    bad_win.not_before_s = 1900000001ULL;
+    bad_win.not_after_s  = 1900000000ULL;
+    if (kira_w47_verify_appcert(&bad_win, fp_good, 10u, 1900000000ULL) != KIRA_PROV_ERR_MALFORMED) {
+        return -11;
+    }
+
+    /* 9. All-zero pinned fingerprint fail-closed rejection */
+    kira_w47_cert_policy_t zero_pol = pol;
+    uint8_t zero_fp[KIRA_PROV_SHA256_LEN];
+    memset(zero_fp, 0, sizeof(zero_fp));
+    memset(zero_pol.pinned_fp, 0, sizeof(zero_pol.pinned_fp));
+    if (kira_w47_verify_appcert(&zero_pol, zero_fp, 10u, 1800000000ULL) != KIRA_PROV_ERR_SIG_INVALID) {
+        return -12;
+    }
+
+    /* 10. NULL safety */
+    if (kira_w47_verify_appcert(NULL, fp_good, 10u, 1800000000ULL) != KIRA_PROV_ERR_INVALID_ARG ||
+        kira_w47_verify_appcert(&pol, NULL, 10u, 1800000000ULL) != KIRA_PROV_ERR_INVALID_ARG ||
+        kira_w47_verify_appcert(NULL, NULL, 10u, 1800000000ULL) != KIRA_PROV_ERR_INVALID_ARG) {
+        return -13;
+    }
+
+    return 0;
+}

@@ -87,6 +87,47 @@ kira_mach_err_t kira_mach_deliver_exception(kira_mach_table_t *tbl,
 
 int kira_mach_bridge_selftest(void);
 
+/*
+ * Wave 47 N203 Kira-MachIPC-XPC:
+ * Authenticated XPC transport over AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS with
+ * Linux 6.9+ pidfs (PID_FS_MAGIC 0x50494446) verification, < 6.9 /proc/<pid>/stat
+ * starttime fallback, and strict capability bitmask gating.
+ */
+
+#define KIRA_W47_PIDFS_MAGIC       0x50494446u
+#define KIRA_W47_XPC_MAX_FDS       4u
+
+#define KIRA_W47_XPC_CAP_IPC       (1u << 0)
+#define KIRA_W47_XPC_CAP_SHM       (1u << 1)
+#define KIRA_W47_XPC_CAP_GPU       (1u << 2)
+#define KIRA_W47_XPC_CAP_SANDBOX   (1u << 3)
+
+typedef struct kira_w47_xpc_peer {
+    int      pidfd;
+    int32_t  pid;
+    uint64_t starttime_ticks;
+    uint32_t caps;
+    uint8_t  verified_pidfs;
+} kira_w47_xpc_peer_t;
+
+int kira_w47_xpc_verify_pidfd(int pidfd,
+                              int32_t expected_pid,
+                              kira_w47_xpc_peer_t *out);
+
+int kira_w47_xpc_check_caps(const kira_w47_xpc_peer_t *peer,
+                            uint32_t required_caps);
+
+int kira_w47_xpc_send_recv_seqpacket(int sock_fd,
+                                     const void *payload,
+                                     size_t len,
+                                     const int *fds,
+                                     size_t nfds,
+                                     uint8_t *out_buf,
+                                     size_t out_cap,
+                                     size_t *out_len);
+
+int kira_w47_mach_xpc_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -347,6 +347,35 @@ int  kira_gguf_validate_header_strict(uint32_t magic,
                                       uint64_t file_size);
 int  kira_gguf_w31_selftest(void);
 
+/* Wave 47 X7 Kira-ZeroAlloc-AI-Core: Fixed-Arena Allocator & GGUF v3 Validator */
+#define KIRA_W47_GGUF_V3_HDR_BYTES   24U
+#define KIRA_W47_GGUF_MAX_TENSORS    65536ULL
+#define KIRA_W47_GGUF_MAX_KVS        65536ULL
+
+typedef struct kira_w47_ai_arena {
+    uint8_t *base;
+    size_t   cap;
+    size_t   used;
+    size_t   peak;
+    uint32_t oom_count;
+} kira_w47_ai_arena_t;
+
+typedef struct kira_w47_gguf_v3_hdr {
+    uint32_t version;
+    uint64_t tensor_count;
+    uint64_t kv_count;
+    uint32_t alignment;
+} kira_w47_gguf_v3_hdr_t;
+
+int   kira_w47_ai_arena_init(kira_w47_ai_arena_t *a, uint8_t *buf, size_t cap);
+void *kira_w47_ai_arena_alloc(kira_w47_ai_arena_t *a, size_t bytes, size_t align);
+void  kira_w47_ai_arena_reset(kira_w47_ai_arena_t *a);
+
+int   kira_w47_gguf_validate_v3_hdr(const uint8_t *buf,
+                                    size_t len,
+                                    kira_w47_gguf_v3_hdr_t *out);
+int   kira_w47_gguf_zeroalloc_selftest(void);
+
 /* Diagnostic / string helpers */
 const char *kira_gguf_val_type_name(kira_gguf_val_type_t type);
 const char *kira_gguf_ggml_type_name(kira_gguf_ggml_type_t type);

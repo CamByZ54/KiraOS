@@ -1,9 +1,23 @@
 /**
  * KiraOS v0.1.0-alpha — kira-shell Chrome Controller
- * Top Bar, Floating Glass Spotlight (live AF_UNIX kira-ai IPC),
- * Control Center Panel (2x2 glass bento tiles, sliders, GPU & W^X card),
- * Floating Glass Dock (7 rounded-squircle SVG icons synced to KiraWM),
- * and Top-Right Frosted-Glass Toast Notifications (kira:notify).
+ *
+ * Purpose:
+ *   Controls the desktop shell chrome: Top Bar, 4-mode Floating Glass Spotlight
+ *   (reversible command trie, quick-keys, and live AF_UNIX kira-ai IPC),
+ *   Control Center Panel (2x2 glass bento tiles, sliders, GPU & W^X card),
+ *   Floating Glass Dock synced to KiraWM, and frosted-glass toast notifications.
+ *
+ * Ownership:
+ *   shell/public/js/dock_topbar.js (KiraOS Shell & Compositor Team).
+ *
+ * Invariants:
+ *   - Reversible Spotlight trie strictly allowlists non-mutating UI/media verbs
+ *     and rejects shell metacharacters; mutating queries pass through kira-ai gating.
+ *   - All Spotlight suggestions, placeholders, and quick actions reference authentic
+ *     KiraOS system apps, files, and CLI/IPC commands (zero hardcoded game/demo strings).
+ *   - Preserves all exported symbols (KIRA_PRIVACY_MASK, KiraReversibleTrie,
+ *     KIRA_SPOTLIGHT_MODES, KIRA_SPOTLIGHT_QUICK_KEYS, KiraSpotlightActions,
+ *     and chrome controller exports) and DOM event handlers without breaking callers.
  */
 
 const KIRA_VERSION = 'v0.1.0-alpha';
@@ -166,7 +180,7 @@ const SPOTLIGHT_MODE_META = Object.freeze({
   apps: Object.freeze({
     id: 'apps',
     label: 'Apps',
-    placeholder: 'Search Apps or launch KiraGameCenter...',
+    placeholder: 'Search apps (Terminal, Files, System Monitor, Settings)...',
   }),
   files: Object.freeze({
     id: 'files',
@@ -541,8 +555,8 @@ const PIPEWIRE_QUANTUM_PROFILES = Object.freeze([
 ]);
 
 const SPOTLIGHT_QUICK_QUERIES = [
-  { query: 'run gta', label: 'Launch GTA V via Proton + DXVK', tag: 'Gaming' },
-  { query: 'run Cyberpunk2077.exe', label: 'Plan Cyberpunk2077.exe DX12 runtime', tag: 'DX12' },
+  { query: 'kira-ctl status', label: 'Inspect live KiraOS host status, daemons & runtime', tag: 'System' },
+  { query: 'System Monitor', label: 'Open System Monitor for live CPU, RAM & GPU telemetry', tag: 'Apps' },
   { query: 'status', label: 'Inspect host CPU, RAM & Vulkan ICDs', tag: 'System' },
   { query: 'security', label: 'Run W^X memory & sandbox audit', tag: 'Security' },
   { query: 'services', label: 'Check kira-init daemon supervision', tag: 'Daemons' },
@@ -5782,8 +5796,8 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
         aria-autocomplete="list"
         aria-expanded="false"
         aria-controls="kira-spotlight-menu"
-        placeholder="Ask KiraAI or run Cyberpunk2077.exe..."
-        aria-label="Ask KiraAI or run Cyberpunk2077.exe..."
+        placeholder="Search apps, files, or system commands..."
+        aria-label="Search apps, files, or system commands..."
       />
       <button
         type="button"

@@ -1966,19 +1966,19 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'gaming',
-    title: 'Cyberpunk 2077',
+    title: 'KiraOS Runtime Inspector',
     ecosystem: 'Windows',
     category: 'Windows',
-    target: 'Cyberpunk2077.exe',
+    target: '/system/bin/kira-run',
     runtimeBadge: 'PE64 / DXVK',
     isolationTier: 'Disposable MicroVM',
     isolationClass: 'is-microvm',
-    tagline: 'Play Windows PE64 & DX12/DX11 titles seamlessly with Proton, VKD3D-Proton & DXVK shader acceleration.',
+    tagline: 'Inspect and plan Windows PE64 & DX12/DX11 runtime execution with Proton, VKD3D-Proton & DXVK shader acceleration.',
     subtitle: 'Proton / VKD3D-Proton / DXVK',
     packaging: 'Win64 .exe / Proton DXVK',
-    description: 'Win64 DX12/DX11-to-Vulkan pipeline with Proton, VKD3D-Proton, DXVK 2.3, ESYNC/FSYNC & Disposable MicroVM isolation.',
-    endpoint: '/api/run-plan?target=Cyberpunk2077.exe',
-    inspectEndpoint: '/api/inspect-bundle?target=Cyberpunk2077.exe',
+    description: 'Win64 DX12/DX11-to-Vulkan runtime inspection pipeline with Proton, VKD3D-Proton, DXVK 2.3, ESYNC/FSYNC & Disposable MicroVM isolation.',
+    endpoint: '/api/run-plan?target=%2Fsystem%2Fbin%2Fkira-run',
+    inspectEndpoint: '/api/inspect-bundle?target=%2Fsystem%2Fbin%2Fkira-run',
     useRunPlan: true,
     source: 'kira-ctl',
     badge: 'PE64 / DXVK',
@@ -2300,7 +2300,7 @@ function inferEcosystemFromTarget(target) {
 }
 
 async function requestRunPlanForTarget(api, target, fallbackCard = null) {
-  const cleanTarget = String(target || fallbackCard?.target || 'Cyberpunk2077.exe').trim();
+  const cleanTarget = String(target || fallbackCard?.target || '/system/bin/kira-run').trim();
   const url = `/api/run-plan?target=${encodeURIComponent(cleanTarget)}`;
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -4104,7 +4104,7 @@ export function createHubApp(api, onNotify) {
   const inspectInput = document.createElement('input');
   inspectInput.type = 'text';
   inspectInput.className = 'kira-hub-inspect-input';
-  inspectInput.placeholder = 'Bundle target (e.g., Xcode.app, Procreate.ipa, Cyberpunk2077.exe, WhatsApp.apk)...';
+  inspectInput.placeholder = 'Bundle target (e.g., /system/bin/kira-run, kira-ctl, Xcode.app, WhatsApp.apk)...';
   inspectInput.setAttribute('aria-label', 'Bundle target path or filename');
 
   const inspectBundleBtn = document.createElement('button');
@@ -4760,7 +4760,7 @@ export function createHubApp(api, onNotify) {
 
   runPlanBtn.addEventListener('click', async () => {
     const activeCard = drawerCard || heroCard || RUNTIME_CARDS[0];
-    const target = inspectInput.value.trim() || activeCard.target || 'Cyberpunk2077.exe';
+    const target = inspectInput.value.trim() || activeCard.target || '/system/bin/kira-run';
     updateStrip({
       source: 'kira-ctl',
       route: `/api/run-plan?target=${encodeURIComponent(target)}`,

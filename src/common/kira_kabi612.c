@@ -691,7 +691,7 @@ int kira_kabi_pidfd_record_exit(kira_kabi_crash_ring_t *ring, int pidfd,
 
     errno = 0;
     int irc = ioctl(pidfd, KIRA_PIDFD_GET_INFO, &info);
-    if (irc != 0 && errno == EINVAL) {
+    if (irc != 0 && (errno == EINVAL || errno == ESRCH || errno == ENOENT)) {
         memset(&info, 0, sizeof(info));
         info.mask = KIRA_PIDFD_INFO_PID | KIRA_PIDFD_INFO_CREDS;
         errno = 0;
@@ -722,12 +722,14 @@ int kira_kabi_pidfd_record_exit(kira_kabi_crash_ring_t *ring, int pidfd,
 #endif
     } else {
         int err = errno;
-        if (err != ENOTTY && err != ENOSYS && err != EINVAL && err != EOPNOTSUPP) {
+        if (err != ENOTTY && err != ENOSYS && err != EINVAL && err != EOPNOTSUPP &&
+            err != ESRCH && err != EPERM && err != ENOENT) {
             return -err;
         }
         /*
          * Graceful fallback on kernels without PIDFD_GET_INFO or EXIT/COREDUMP
-         * support: preserve synthetic/zeroed exit fields cleanly in the ring.
+         * support, or restricted container/chroot environments (EPERM/ENOENT/ESRCH):
+         * preserve synthetic/zeroed exit fields cleanly in the ring.
          */
     }
 
@@ -743,19 +745,24 @@ int kira_kabi_pidfd_record_exit(kira_kabi_crash_ring_t *ring, int pidfd,
 
 int kira_kabi_w29_selftest(void) {
     if (sizeof(kira_kabi_crash_rec_t) != 64U) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -1 failed: sizeof(kira_kabi_crash_rec_t)=%zu expected=64\n",
+                sizeof(kira_kabi_crash_rec_t));
         return -1;
     }
     if (KIRA_PIDFD_INFO_EXIT != (1ULL << 3) ||
         KIRA_PIDFD_INFO_COREDUMP != (1ULL << 4) ||
         KIRA_KABI_CRASH_RING_SLOTS != 64U) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -2 failed: constant mismatch\n");
         return -2;
     }
 
     /* Verify P1-A x32 seccomp BPF instruction placement & jump offsets */
     struct sock_filter insns[16];
     size_t count = 0;
-    if (kira_kabi_build_uring_cve_filter(insns, 16, &count) != 0 ||
-        count != KIRA_URING_BPF_INSNS) {
+    int bpf_rc = kira_kabi_build_uring_cve_filter(insns, 16, &count);
+    if (bpf_rc != 0 || count != KIRA_URING_BPF_INSNS) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -3 failed: build_uring_cve_filter rc=%d count=%zu expected=%u\n",
+                bpf_rc, count, (unsigned)KIRA_URING_BPF_INSNS);
         return -3;
     }
 #if defined(__x86_64__)
@@ -765,11 +772,15 @@ int kira_kabi_w29_selftest(void) {
         insns[4].jt != 0 || insns[4].jf != 1 ||
         insns[5].code != (BPF_RET | BPF_K) ||
         insns[5].k != (uint32_t)SECCOMP_RET_KILL_PROCESS) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -4 failed: x32 BPF guard mismatch (count=%zu)\n",
+                count);
         return -4;
     }
     const size_t nr_base = 6U;
 #else
     if (count != 9U) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -4 failed: non-x86_64 BPF count=%zu expected=9\n",
+                count);
         return -4;
     }
     const size_t nr_base = 4U;
@@ -780,24 +791,35 @@ int kira_kabi_w29_selftest(void) {
         insns[nr_base + 2U].jt != 0 || insns[nr_base + 2U].jf != 1 ||
         insns[nr_base + 3U].k != (uint32_t)(SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)) ||
         insns[nr_base + 4U].k != (uint32_t)SECCOMP_RET_ALLOW) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -5 failed: io_uring_register BPF tail mismatch\n");
         return -5;
     }
 
     /* Verify crash ring arg validation & 64-slot wraparound */
     kira_kabi_crash_ring_t ring;
     memset(&ring, 0, sizeof(ring));
-    if (kira_kabi_pidfd_record_exit(NULL, 0, "init", 1ULL) != -EINVAL ||
-        kira_kabi_pidfd_record_exit(&ring, -1, "init", 1ULL) != -EINVAL) {
+    int rc_null = kira_kabi_pidfd_record_exit(NULL, 0, "init", 1ULL);
+    int rc_badfd = kira_kabi_pidfd_record_exit(&ring, -1, "init", 1ULL);
+    if (rc_null != -EINVAL || rc_badfd != -EINVAL) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -6 failed: arg validation rc_null=%d rc_badfd=%d expected=-%d\n",
+                rc_null, rc_badfd, EINVAL);
         return -6;
     }
 
     int fd = -1;
     int pipe_fds[2] = {-1, -1};
 #ifdef SYS_pidfd_open
+    errno = 0;
     fd = (int)syscall(SYS_pidfd_open, getpid(), 0U);
 #endif
     if (fd < 0) {
+        int pfd_err = errno;
+        fprintf(stderr, "[kira-kabi-w29] selftest: pidfd_open unavailable (errno=%d: %s); falling back to pipe fd\n",
+                pfd_err, strerror(pfd_err));
+        errno = 0;
         if (pipe(pipe_fds) != 0) {
+            fprintf(stderr, "[kira-kabi-w29] selftest subcheck -7 failed: pipe() errno=%d (%s)\n",
+                    errno, strerror(errno));
             return -7;
         }
         fd = pipe_fds[0];
@@ -806,7 +828,12 @@ int kira_kabi_w29_selftest(void) {
     const char *long_comm = "kira_super_long_daemon_name_exceeding_31_bytes";
     for (uint32_t i = 0; i < 70U; i++) {
         const char *name = (i == 69U) ? long_comm : "kira-worker";
-        if (kira_kabi_pidfd_record_exit(&ring, fd, name, 1000ULL + (uint64_t)i) != 0) {
+        int rrc = kira_kabi_pidfd_record_exit(&ring, fd, name, 1000ULL + (uint64_t)i);
+        if (rrc != 0) {
+            int err = (rrc < 0) ? -rrc : 0;
+            fprintf(stderr,
+                    "[kira-kabi-w29] selftest subcheck -8 failed: kira_kabi_pidfd_record_exit iter=%u rc=%d (errno=%d: %s)\n",
+                    i, rrc, err, strerror(err));
             if (pipe_fds[0] >= 0) {
                 close(pipe_fds[0]);
                 close(pipe_fds[1]);
@@ -825,16 +852,24 @@ int kira_kabi_w29_selftest(void) {
     }
 
     if (ring.count != KIRA_KABI_CRASH_RING_SLOTS || ring.head != 6U) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -9 failed: count=%u head=%u expected=64/6\n",
+                ring.count, ring.head);
         return -9;
     }
     if (ring.slots[0].mono_ns != 1064ULL ||
         ring.slots[5].mono_ns != 1069ULL ||
         ring.slots[6].mono_ns != 1006ULL) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -10 failed: ring wraparound mono_ns=[0:%llu 5:%llu 6:%llu]\n",
+                (unsigned long long)ring.slots[0].mono_ns,
+                (unsigned long long)ring.slots[5].mono_ns,
+                (unsigned long long)ring.slots[6].mono_ns);
         return -10;
     }
     if (ring.slots[5].comm[sizeof(ring.slots[5].comm) - 1U] != '\0' ||
         strlen(ring.slots[5].comm) != 31U ||
         memcmp(ring.slots[5].comm, long_comm, 31U) != 0) {
+        fprintf(stderr, "[kira-kabi-w29] selftest subcheck -11 failed: comm truncation len=%zu\n",
+                strlen(ring.slots[5].comm));
         return -11;
     }
 

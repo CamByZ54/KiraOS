@@ -1729,3 +1729,221 @@ const char *kira_vpn_reason_str(kira_vpn_reason_t reason) {
     default:                               return "Unknown reason";
     }
 }
+
+/* -------------------------------------------------------------------------
+ * Wave 47 N208: Kira-NetworkExtension-VPN (Per-App NetNS Tunnel & Kill-Switch)
+ * ------------------------------------------------------------------------- */
+
+static bool w47_is_valid_app_id(const char *app_id, size_t *out_len) {
+    if (!app_id || !out_len) {
+        return false;
+    }
+    size_t len = 0U;
+    while (app_id[len] != '\0') {
+        if (len >= 63U) {
+            return false;
+        }
+        unsigned char c = (unsigned char)app_id[len];
+        bool ok = (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+        len++;
+    }
+    if (len == 0U) {
+        return false;
+    }
+    if ((len == 1U && app_id[0] == '.') ||
+        (len == 2U && app_id[0] == '.' && app_id[1] == '.')) {
+        return false;
+    }
+    *out_len = len;
+    return true;
+}
+
+static bool w47_is_valid_iface(const char *iface, size_t *out_len) {
+    if (!iface || !out_len) {
+        return false;
+    }
+    size_t len = 0U;
+    while (iface[len] != '\0') {
+        if (len >= 15U) { /* IFNAMSIZ - 1 */
+            return false;
+        }
+        unsigned char c = (unsigned char)iface[len];
+        if (is_shell_metachar(c)) {
+            return false;
+        }
+        bool ok = (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') ||
+                  (len > 0U && (c == '.' || c == '_' || c == '-'));
+        if (!ok) {
+            return false;
+        }
+        len++;
+    }
+    if (len == 0U) {
+        return false;
+    }
+    *out_len = len;
+    return true;
+}
+
+int kira_w47_netext_init(kira_w47_netext_policy_t *pol,
+                         const char *app_id,
+                         const char *bind_iface,
+                         uint32_t netns_id,
+                         uint8_t killswitch) {
+    if (!pol || !app_id || !bind_iface) {
+        return -EINVAL;
+    }
+
+    size_t app_len = 0U;
+    size_t iface_len = 0U;
+    if (!w47_is_valid_app_id(app_id, &app_len) ||
+        !w47_is_valid_iface(bind_iface, &iface_len)) {
+        return -EINVAL;
+    }
+
+    memset(pol, 0, sizeof(*pol));
+    memcpy(pol->app_id, app_id, app_len);
+    pol->app_id[app_len] = '\0';
+    memcpy(pol->bind_iface, bind_iface, iface_len);
+    pol->bind_iface[iface_len] = '\0';
+
+    pol->netns_id = netns_id;
+    pol->state = (uint8_t)KIRA_W47_VPN_DOWN;
+    pol->killswitch_enabled = killswitch ? 1U : 0U;
+    pol->allow_lan_bypass = 0U;
+    pol->dropped_packets = 0U;
+    return 0;
+}
+
+int kira_w47_netext_on_tunnel_event(kira_w47_netext_policy_t *pol,
+                                    uint8_t new_state) {
+    if (!pol || new_state > (uint8_t)KIRA_W47_VPN_KILLSWITCH_LOCKED) {
+        return -EINVAL;
+    }
+
+    if (pol->killswitch_enabled != 0U &&
+        pol->state == (uint8_t)KIRA_W47_VPN_UP &&
+        new_state == (uint8_t)KIRA_W47_VPN_DOWN) {
+        pol->state = (uint8_t)KIRA_W47_VPN_KILLSWITCH_LOCKED;
+        return 0;
+    }
+
+    pol->state = new_state;
+    return 0;
+}
+
+int kira_w47_netext_eval_egress(kira_w47_netext_policy_t *pol,
+                                const char *egress_iface,
+                                uint8_t is_lan) {
+    if (!pol) {
+        return -EINVAL;
+    }
+
+    size_t iface_len = 0U;
+    if (!w47_is_valid_iface(egress_iface, &iface_len)) {
+        pol->dropped_packets++;
+        return -EPERM;
+    }
+
+    if (pol->state == (uint8_t)KIRA_W47_VPN_UP &&
+        pol->bind_iface[0] != '\0' &&
+        strcmp(egress_iface, pol->bind_iface) == 0) {
+        return 0;
+    }
+
+    if (pol->allow_lan_bypass != 0U &&
+        is_lan != 0U &&
+        pol->state != (uint8_t)KIRA_W47_VPN_KILLSWITCH_LOCKED) {
+        return 0;
+    }
+
+    pol->dropped_packets++;
+    return -EPERM;
+}
+
+int kira_w47_netext_vpn_selftest(void) {
+    kira_w47_netext_policy_t pol;
+
+    /* 1. Reject invalid interface names and app IDs (shell metachars, overflow, empty) */
+    if (kira_w47_netext_init(&pol, "com.kiraos.browser", "wg0;rm", 47U, 1U) != -EINVAL) {
+        return -1;
+    }
+    if (kira_w47_netext_init(&pol, "com.kiraos.browser", "wg0|id", 47U, 1U) != -EINVAL) {
+        return -2;
+    }
+    if (kira_w47_netext_init(&pol, "com.kiraos.browser", "iface_name_too_long_16", 47U, 1U) != -EINVAL) {
+        return -3;
+    }
+    if (kira_w47_netext_init(&pol, "bad/app;id", "wg0", 47U, 1U) != -EINVAL) {
+        return -4;
+    }
+
+    /* 2. Initialize valid per-app tunnel policy with kill-switch enabled */
+    if (kira_w47_netext_init(&pol, "com.kiraos.browser", "wg0", 47U, 1U) != 0) {
+        return -5;
+    }
+    if (pol.state != (uint8_t)KIRA_W47_VPN_DOWN || pol.dropped_packets != 0U) {
+        return -6;
+    }
+
+    /* 3. Bring tunnel UP and verify normal wg0 traffic is allowed while eth0 bypass is blocked */
+    if (kira_w47_netext_on_tunnel_event(&pol, (uint8_t)KIRA_W47_VPN_CONNECTING) != 0 ||
+        pol.state != (uint8_t)KIRA_W47_VPN_CONNECTING) {
+        return -7;
+    }
+    if (kira_w47_netext_on_tunnel_event(&pol, (uint8_t)KIRA_W47_VPN_UP) != 0 ||
+        pol.state != (uint8_t)KIRA_W47_VPN_UP) {
+        return -8;
+    }
+    if (kira_w47_netext_eval_egress(&pol, "wg0", 0U) != 0) {
+        return -9;
+    }
+    if (kira_w47_netext_eval_egress(&pol, "eth0", 0U) != -EPERM) {
+        return -10;
+    }
+    if (pol.dropped_packets != 1U) {
+        return -11;
+    }
+
+    /* 4. Verify optional LAN bypass while UP (non-locked), still rejecting non-LAN eth0 */
+    pol.allow_lan_bypass = 1U;
+    if (kira_w47_netext_eval_egress(&pol, "eth0", 1U) != 0) {
+        return -12;
+    }
+    if (kira_w47_netext_eval_egress(&pol, "eth0", 0U) != -EPERM ||
+        pol.dropped_packets != 2U) {
+        return -13;
+    }
+
+    /* 5. Simulate unexpected tunnel drop (UP -> DOWN): must auto-engage KILLSWITCH_LOCKED */
+    if (kira_w47_netext_on_tunnel_event(&pol, (uint8_t)KIRA_W47_VPN_DOWN) != 0) {
+        return -14;
+    }
+    if (pol.state != (uint8_t)KIRA_W47_VPN_KILLSWITCH_LOCKED) {
+        return -15;
+    }
+
+    /* 6. Zero-leak verification under KILLSWITCH_LOCKED: wg0, eth0, and LAN all blocked */
+    if (kira_w47_netext_eval_egress(&pol, "wg0", 0U) != -EPERM) {
+        return -16;
+    }
+    if (kira_w47_netext_eval_egress(&pol, "eth0", 0U) != -EPERM) {
+        return -17;
+    }
+    if (kira_w47_netext_eval_egress(&pol, "eth0", 1U) != -EPERM) {
+        return -18;
+    }
+    if (pol.dropped_packets != 5U) {
+        return -19;
+    }
+
+    return 0;
+}

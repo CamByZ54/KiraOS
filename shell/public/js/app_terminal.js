@@ -1,5 +1,24 @@
-// KiraTerminal — Live Terminal App Module for kira-shell (KiraOS v0.1.0-alpha)
-// Pure ES module: export function createTerminalApp(api)
+/**
+ * @fileoverview KiraTerminal — Live Terminal Application Module for kira-shell (KiraOS v0.1.0-alpha).
+ *
+ * Purpose:
+ *   Provides the interactive shell terminal UI, live host command execution via `/api/exec`,
+ *   authentic OS boot diagnostics (`uname -sr`, `kira-ctl security-audit`, `kira-ctl status --json`),
+ *   KIRA_A2UI_V1 frame rendering (`KiraA2UIRenderer`), and AmbientDrop provenance gating (`KiraAmbientDropUI`).
+ *
+ * Ownership:
+ *   KiraOS Shell & Compositor Team (`shell/public/js/app_terminal.js`).
+ *   Public exports: `createTerminalApp(api)`, `KiraA2UIRenderer`, `KiraAmbientDropUI`.
+ *
+ * Invariants:
+ *   1. Strict DOM XSS guardrail: render all terminal lines, A2UI frames, and provenance pills via
+ *      `document.createElement` and `textContent` only (never `innerHTML`).
+ *   2. Zero hardcoded gimmicks or synthetic demo outputs: all diagnostics and commands query live
+ *      KiraOS backend endpoints or daemons.
+ *   3. Bounded memory: command history capped at `MAX_HISTORY` (200) and scrollback capped at
+ *      `MAX_SCROLLBACK_LINES` (500).
+ *   4. Lifecycle safety: all async callbacks guard against `destroyed` state after `root.destroy()`.
+ */
 
 const OS_VERSION = 'KiraOS v0.1.0-alpha';
 const PROMPT_TEXT = 'kira@kiraos:~$ ';
@@ -1134,32 +1153,6 @@ async function executeLiveCommand(api, command) {
       stderr: err instanceof Error ? err.message : String(err),
     };
   }
-}
-
-/**
- * Extracts a concise key-value summary from `kira-ctl run-plan <target>` output.
- */
-function parseRunPlanSummary(stdout) {
-  const wantedKeys = [
-    'Target',
-    'Classification',
-    'Runtime Engine',
-    'Arch / Sync',
-    'Sandbox Profile',
-    'DLL Overrides',
-  ];
-  const entries = [];
-  const lines = stdout.split(/\r?\n/);
-  for (const line of lines) {
-    const match = line.match(/^\s*([A-Za-z][A-Za-z0-9 /\-]+?)\s*:\s*(.+)$/);
-    if (!match) continue;
-    const key = match[1].trim();
-    const value = match[2].trim();
-    if (wantedKeys.includes(key)) {
-      entries.push([key, value]);
-    }
-  }
-  return entries;
 }
 
 /**
@@ -4904,7 +4897,7 @@ export function createTerminalApp(api) {
   async function runBootDiagnostics() {
     setBusy(true);
     appendBlock(`${OS_VERSION} — KiraTerminal Live Diagnostics`, 'kira-term-cmd');
-    appendMeta(`Connected to live host runtime • Type 'help' for commands`);
+    appendMeta(`Connected to live host runtime • Commands: help, status, uname -a, ps, doctor`);
     appendDivider();
 
     try {
@@ -4933,26 +4926,25 @@ export function createTerminalApp(api) {
         appendBlock(auditRes.stderr, 'kira-term-err');
       }
 
-      // 3. Live execution plan summary: kira-ctl run-plan Cyberpunk2077.exe
-      const planRow = appendCommandEcho('kira-ctl run-plan Cyberpunk2077.exe');
+      // 3. Live control-plane & daemon status: kira-ctl status --json
+      const statusRow = appendCommandEcho('kira-ctl status --json');
       const t2 = nowMs();
-      const planRes = await executeLiveCommand(api, 'kira-ctl run-plan Cyberpunk2077.exe');
+      const statusRes = await executeLiveCommand(api, 'kira-ctl status --json');
       if (destroyed) return;
-      planRow.finish(planRes.exitCode, planRes.durationMs ?? (nowMs() - t2));
-      if (planRes.ok && planRes.stdout) {
-        const summary = parseRunPlanSummary(planRes.stdout);
-        if (summary.length > 0) {
-          appendBlock(`${OS_VERSION} — Run-Plan Summary (Cyberpunk2077.exe)`, 'kira-term-cmd');
-          for (const [key, value] of summary) {
-            const cls = key === 'Target' ? 'kira-term-cmd' : 'kira-term-text';
-            appendKeyValue(key, value, cls);
+      statusRow.finish(statusRes.exitCode, statusRes.durationMs ?? (nowMs() - t2));
+      if (statusRes.ok && statusRes.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(statusRes.stdout.trim());
+          appendBlock(`${OS_VERSION} — Control-Plane Status (kira-ctl status --json)`, 'kira-term-cmd');
+          for (const [key, value] of Object.entries(parsed)) {
+            const formatted = value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value);
+            appendKeyValue(key, formatted, 'kira-term-text');
           }
-          appendKeyValue('Plan Status', 'PASS (sandbox & compatibility runtime ready)', 'kira-term-pass');
-        } else {
-          appendBlock(planRes.stdout, 'kira-term-text');
+        } catch {
+          appendBlock(statusRes.stdout, 'kira-term-text');
         }
       } else {
-        appendBlock(planRes.stderr || 'Unable to fetch run-plan for Cyberpunk2077.exe', 'kira-term-err');
+        appendBlock(statusRes.stderr || 'Unable to query control-plane status via kira-ctl status --json', 'kira-term-err');
       }
 
       appendDivider();

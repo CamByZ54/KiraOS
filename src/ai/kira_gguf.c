@@ -2411,3 +2411,279 @@ int kira_gguf_w31_selftest(void) {
 
     return 0;
 }
+
+/* --------------------------------------------------------------------------
+ * Wave 47 X7 Kira-ZeroAlloc-AI-Core: Fixed-Arena Allocator & GGUF v3 Validator
+ * Pure C11, 0 B static BSS, zero malloc/calloc, zero VLAs, overflow-hardened.
+ * -------------------------------------------------------------------------- */
+
+static uint32_t kira_w47_rd_le32(const uint8_t *p) {
+    return ((uint32_t)p[0]) |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t kira_w47_rd_le64(const uint8_t *p) {
+    return ((uint64_t)kira_w47_rd_le32(p)) |
+           (((uint64_t)kira_w47_rd_le32(p + 4)) << 32);
+}
+
+static void kira_w47_wr_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void kira_w47_wr_le64(uint8_t *p, uint64_t v) {
+    kira_w47_wr_le32(p, (uint32_t)(v & 0xFFFFFFFFULL));
+    kira_w47_wr_le32(p + 4, (uint32_t)((v >> 32) & 0xFFFFFFFFULL));
+}
+
+int kira_w47_ai_arena_init(kira_w47_ai_arena_t *a, uint8_t *buf, size_t cap) {
+    if (a == NULL) {
+        return -EINVAL;
+    }
+    a->base      = NULL;
+    a->cap       = 0U;
+    a->used      = 0U;
+    a->peak      = 0U;
+    a->oom_count = 0U;
+
+    if (buf == NULL || cap == 0U) {
+        return -EINVAL;
+    }
+    a->base = buf;
+    a->cap  = cap;
+    return 0;
+}
+
+void *kira_w47_ai_arena_alloc(kira_w47_ai_arena_t *a, size_t bytes, size_t align) {
+    if (a == NULL || a->base == NULL || a->cap == 0U) {
+        return NULL;
+    }
+    /* Alignment must be a non-zero power of two */
+    if (align == 0U || (align & (align - 1U)) != 0U) {
+        return NULL;
+    }
+    if (bytes == 0U) {
+        return NULL;
+    }
+    if (a->used > a->cap) {
+        if (a->oom_count < UINT32_MAX) {
+            a->oom_count++;
+        }
+        return NULL;
+    }
+
+    uintptr_t cur_addr = (uintptr_t)(a->base + a->used);
+    uintptr_t mask     = (uintptr_t)(align - 1U);
+    size_t    misalign = (size_t)(cur_addr & mask);
+    size_t    pad      = (misalign == 0U) ? 0U : (align - misalign);
+
+    /* Guard integer overflow on alignment padding and used + bytes */
+    if (pad > SIZE_MAX - a->used) {
+        if (a->oom_count < UINT32_MAX) {
+            a->oom_count++;
+        }
+        return NULL;
+    }
+    size_t start = a->used + pad;
+
+    if (bytes > SIZE_MAX - start) {
+        if (a->oom_count < UINT32_MAX) {
+            a->oom_count++;
+        }
+        return NULL;
+    }
+    size_t next_used = start + bytes;
+
+    if (next_used > a->cap) {
+        if (a->oom_count < UINT32_MAX) {
+            a->oom_count++;
+        }
+        return NULL;
+    }
+
+    a->used = next_used;
+    if (a->used > a->peak) {
+        a->peak = a->used;
+    }
+    return (void *)(a->base + start);
+}
+
+void kira_w47_ai_arena_reset(kira_w47_ai_arena_t *a) {
+    if (a == NULL) {
+        return;
+    }
+    a->used = 0U;
+}
+
+int kira_w47_gguf_validate_v3_hdr(const uint8_t *buf,
+                                  size_t len,
+                                  kira_w47_gguf_v3_hdr_t *out) {
+    if (buf == NULL || out == NULL) {
+        return -EINVAL;
+    }
+    memset(out, 0, sizeof(*out));
+
+    if (len < KIRA_W47_GGUF_V3_HDR_BYTES) {
+        return -EINVAL;
+    }
+    if (buf[0] != (uint8_t)'G' || buf[1] != (uint8_t)'G' ||
+        buf[2] != (uint8_t)'U' || buf[3] != (uint8_t)'F') {
+        return -EINVAL;
+    }
+
+    uint32_t version      = kira_w47_rd_le32(buf + 4);
+    uint64_t tensor_count = kira_w47_rd_le64(buf + 8);
+    uint64_t kv_count     = kira_w47_rd_le64(buf + 16);
+
+    if (version != KIRA_GGUF_VERSION_V3) {
+        return -EINVAL;
+    }
+    if (tensor_count > KIRA_W47_GGUF_MAX_TENSORS ||
+        kv_count > KIRA_W47_GGUF_MAX_KVS) {
+        return -EOVERFLOW;
+    }
+
+    out->version      = version;
+    out->tensor_count = tensor_count;
+    out->kv_count     = kv_count;
+    out->alignment    = KIRA_GGUF_DEFAULT_ALIGNMENT;
+    return 0;
+}
+
+int kira_w47_gguf_zeroalloc_selftest(void) {
+    _Alignas(64) uint8_t backing[512];
+    kira_w47_ai_arena_t arena;
+
+    /* 1. Arena init argument validation */
+    if (kira_w47_ai_arena_init(NULL, backing, sizeof(backing)) != -EINVAL) {
+        return -1;
+    }
+    if (kira_w47_ai_arena_init(&arena, NULL, sizeof(backing)) != -EINVAL) {
+        return -2;
+    }
+    if (kira_w47_ai_arena_init(&arena, backing, 0U) != -EINVAL) {
+        return -3;
+    }
+    if (kira_w47_ai_arena_init(&arena, backing, sizeof(backing)) != 0) {
+        return -4;
+    }
+
+    /* 2. Power-of-2 alignment verification */
+    void *p1 = kira_w47_ai_arena_alloc(&arena, 1U, 1U);
+    void *p2 = kira_w47_ai_arena_alloc(&arena, 16U, 16U);
+    void *p3 = kira_w47_ai_arena_alloc(&arena, 32U, 64U);
+    if (p1 == NULL || p2 == NULL || p3 == NULL) {
+        return -5;
+    }
+    if (((uintptr_t)p2 & 15U) != 0U || ((uintptr_t)p3 & 63U) != 0U) {
+        return -6;
+    }
+    if (arena.used == 0U || arena.peak != arena.used || arena.oom_count != 0U) {
+        return -7;
+    }
+
+    /* 3. Non-power-of-2 and zero alignment rejected without bumping oom_count */
+    if (kira_w47_ai_arena_alloc(&arena, 16U, 0U) != NULL ||
+        kira_w47_ai_arena_alloc(&arena, 16U, 3U) != NULL ||
+        kira_w47_ai_arena_alloc(&arena, 16U, 6U) != NULL ||
+        arena.oom_count != 0U) {
+        return -8;
+    }
+
+    /* 4. Integer overflow and OOM guards increment oom_count */
+    if (kira_w47_ai_arena_alloc(&arena, SIZE_MAX, 8U) != NULL ||
+        arena.oom_count != 1U) {
+        return -9;
+    }
+    if (kira_w47_ai_arena_alloc(&arena, SIZE_MAX - 8U, 16U) != NULL ||
+        arena.oom_count != 2U) {
+        return -10;
+    }
+    size_t huge_align = (size_t)1U << (sizeof(size_t) * 8U - 1U);
+    if (kira_w47_ai_arena_alloc(&arena, 16U, huge_align) != NULL ||
+        arena.oom_count != 3U) {
+        return -11;
+    }
+    if (kira_w47_ai_arena_alloc(&arena, sizeof(backing), 8U) != NULL ||
+        arena.oom_count != 4U) {
+        return -12;
+    }
+
+    /* 5. Peak preservation across reset and buffer reuse */
+    size_t peak_before = arena.peak;
+    kira_w47_ai_arena_reset(&arena);
+    if (arena.used != 0U || arena.peak != peak_before) {
+        return -13;
+    }
+    void *p4 = kira_w47_ai_arena_alloc(&arena, 128U, 64U);
+    if (p4 == NULL || ((uintptr_t)p4 & 63U) != 0U || arena.peak < peak_before) {
+        return -14;
+    }
+
+    /* 6. Valid GGUF v3 header parse */
+    uint8_t raw[KIRA_W47_GGUF_V3_HDR_BYTES];
+    kira_w47_gguf_v3_hdr_t hdr;
+    raw[0] = (uint8_t)'G';
+    raw[1] = (uint8_t)'G';
+    raw[2] = (uint8_t)'U';
+    raw[3] = (uint8_t)'F';
+    kira_w47_wr_le32(raw + 4, 3U);
+    kira_w47_wr_le64(raw + 8, 128ULL);
+    kira_w47_wr_le64(raw + 16, 64ULL);
+
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != 0 ||
+        hdr.version != 3U || hdr.tensor_count != 128ULL ||
+        hdr.kv_count != 64ULL || hdr.alignment != KIRA_GGUF_DEFAULT_ALIGNMENT) {
+        return -15;
+    }
+
+    /* 7. Truncated buffer rejected */
+    if (kira_w47_gguf_validate_v3_hdr(raw, 23U, &hdr) != -EINVAL) {
+        return -16;
+    }
+
+    /* 8. Bad magic rejected */
+    raw[3] = (uint8_t)'X';
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EINVAL) {
+        return -17;
+    }
+    raw[3] = (uint8_t)'F';
+
+    /* 9. Bad version (v2 and v4) rejected */
+    kira_w47_wr_le32(raw + 4, 2U);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EINVAL) {
+        return -18;
+    }
+    kira_w47_wr_le32(raw + 4, 4U);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EINVAL) {
+        return -19;
+    }
+    kira_w47_wr_le32(raw + 4, 3U);
+
+    /* 10. Huge tensor_count and kv_count DoS rejected */
+    kira_w47_wr_le64(raw + 8, KIRA_W47_GGUF_MAX_TENSORS + 1ULL);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EOVERFLOW) {
+        return -20;
+    }
+    kira_w47_wr_le64(raw + 8, UINT64_MAX);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EOVERFLOW) {
+        return -21;
+    }
+    kira_w47_wr_le64(raw + 8, 1ULL);
+
+    kira_w47_wr_le64(raw + 16, KIRA_W47_GGUF_MAX_KVS + 1ULL);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EOVERFLOW) {
+        return -22;
+    }
+    kira_w47_wr_le64(raw + 16, UINT64_MAX);
+    if (kira_w47_gguf_validate_v3_hdr(raw, sizeof(raw), &hdr) != -EOVERFLOW) {
+        return -23;
+    }
+
+    return 0;
+}

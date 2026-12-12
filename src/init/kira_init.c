@@ -3521,6 +3521,12 @@ static int kira_init_selftest(void) {
         return 1;
     }
     printf("[kira-init] RFC-W31-T1 selftest PASS (N81_depfence=ok N80_pnparb=ok Q6_seccomp_audit=ok)\n");
+    extern int kira_w47_eventlog_selftest(void);
+    if (kira_w47_bg_task_selftest() != 0 || kira_w47_eventlog_selftest() != 0) {
+        fprintf(stderr, "[kira-init] SELFTEST FAIL: RFC-W47-T1 selftest failed\n");
+        return 1;
+    }
+    printf("[kira-init] RFC-W47-T1 PASS (N206_bgtask=ok N199_eventlog=ok)\n");
 
     /* Validate Wave 26 Track 1: Q3 BG Gate + N41 EF-LSQ Epoch Lease Fencing */
     {

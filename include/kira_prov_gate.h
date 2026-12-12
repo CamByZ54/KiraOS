@@ -245,6 +245,42 @@ kira_prov_verdict_t kira_prov_gate_check_fd(int fd, const kira_prov_policy_t *po
 /* Self-contained deterministic self-test entrypoint (returns 0 on pass). */
 int kira_prov_gate_selftest(void);
 
+/* ---- N200 Kira-AppCertSign: Multi-OS Binary Format & Cert Policy Gate ---- */
+
+typedef enum {
+    KIRA_FMT_UNKNOWN = 0u,
+    KIRA_FMT_ELF     = 1u,
+    KIRA_FMT_PE      = 2u,
+    KIRA_FMT_MACHO   = 3u,
+    KIRA_FMT_APK     = 4u
+} kira_w47_bin_fmt_t;
+
+typedef struct {
+    uint8_t  pinned_fp[KIRA_PROV_SHA256_LEN];
+    uint32_t min_revocation_epoch;
+    uint32_t _pad;
+    uint64_t not_before_s;
+    uint64_t not_after_s;
+} kira_w47_cert_policy_t;
+
+_Static_assert(sizeof(kira_w47_cert_policy_t) == 56u,
+               "kira_w47_cert_policy_t must be exactly 56 bytes");
+
+/* Detect executable/package container format from leading magic bytes. */
+kira_w47_bin_fmt_t kira_w47_detect_bin_fmt(const uint8_t *hdr, size_t len);
+
+/*
+ * Fail-closed unified multi-OS certificate policy & revocation-epoch gate.
+ * Returns KIRA_PROV_OK (0) on acceptance, or negative kira_prov_err_t on denial.
+ */
+int kira_w47_verify_appcert(const kira_w47_cert_policy_t *pol,
+                            const uint8_t presented_fp[32],
+                            uint32_t presented_epoch,
+                            uint64_t now_s);
+
+/* Deterministic in-memory self-test for N200 Kira-AppCertSign (returns 0 on pass). */
+int kira_w47_appcert_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

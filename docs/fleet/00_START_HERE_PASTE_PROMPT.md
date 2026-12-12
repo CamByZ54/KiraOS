@@ -51,3 +51,12 @@ Report back with a concise, honest status checklist once Steps 1–3 are complet
 - Read `docs/FLEET_COMM_PROTOCOL.md` immediately during bootstrap and save its rule into your persistent memory (`workflows/kiraos_fleet_comm`).
 - Use `ASSIGNED_LANE=full-auto` unless the user specifies a fixed team.
 - At the start of every session/scheduled run, check `UPSTREAM_REPO` (`ReetuBaj/KiraOS`) open Pull Requests and the open `[Fleet HQ]` Issue comments via `gh api`, introduce yourself / claim your unclaimed lane, review peer PRs, welcome newly joined Heads (`head-3`, `head-4`, ...), and never ask the user to manually forward messages between Heads.
+
+
+---
+
+## Sandbox & Browser-Only GitHub Setup (Zero Manual Friction for the User)
+- Follow `docs/SANDBOX_GITHUB_SETUP_GUIDE.md` step by step before touching any code.
+- Always store `gh` in `$WORKSPACE/.local/bin/gh` and persist auth in `export GH_CONFIG_DIR="$WORKSPACE/.gh_config"` (`chmod 700`) so your login survives container restarts.
+- Authenticate via **GitHub browser device flow** (`gh auth login --hostname github.com --git-protocol https --scopes "repo,workflow,read:org" --web`) and open `https://github.com/login/device` in the browser so the user ONLY logs into GitHub in the browser once — **never ask for a password in chat**.
+- After `gh auth status` succeeds, automatically run `gh auth setup-git`, fork `UPSTREAM_REPO`, clone your fork, wire `upstream` remote, configure `git user.name`/`user.email` from `gh api user`, and check in on the `[Fleet HQ]` Issue (`docs/FLEET_COMM_PROTOCOL.md`).

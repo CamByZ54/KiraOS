@@ -142,6 +142,49 @@ int kira_ios_sandbox_intersect(const kira_ios_sandbox_policy_t *a,
  */
 int kira_ios_sandbox_selftest(void);
 
+/*
+ * KiraOS Wave 47 Team 3 (T3-A4) — iOS App Container & Entitlement Hardening
+ * Strict container path confinement (Documents/, Library/, tmp/) and
+ * fail-closed entitlement enforcement with unconditional privileged deny.
+ */
+#define KIRA_W47_IOS_ENT_SANDBOX          (1u << 0)
+#define KIRA_W47_IOS_ENT_NET_CLIENT       (1u << 1)
+#define KIRA_W47_IOS_ENT_METAL_GPU        (1u << 2)
+#define KIRA_W47_IOS_ENT_KEYCHAIN         (1u << 3)
+#define KIRA_W47_IOS_ENT_PRIVILEGED       (1u << 31)
+
+typedef struct kira_w47_ios_container_policy {
+    uint32_t granted_ents;
+    uint32_t max_open_fds;
+    uint64_t quota_bytes;
+    uint8_t  strict_nofollow;
+} kira_w47_ios_container_policy_t;
+
+/*
+ * Validates that rel_subpath is non-empty, relative (no leading '/'),
+ * contains no '..' traversal segments or control bytes, and stays strictly
+ * inside Documents/, Library/, or tmp/ under container_root.
+ * Returns 0 on valid path, negative on rejection.
+ */
+int kira_w47_ios_validate_container_path(const char *container_root,
+                                         const char *rel_subpath);
+
+/*
+ * Checks whether requested_ent is permitted under pol:
+ *   - Enforces KIRA_W47_IOS_ENT_SANDBOX mandatory baseline
+ *   - Unconditionally denies KIRA_W47_IOS_ENT_PRIVILEGED
+ *   - Verifies requested_ent is a non-zero subset of pol->granted_ents.
+ * Returns 0 if permitted, negative if denied.
+ */
+int kira_w47_ios_check_entitlement(const kira_w47_ios_container_policy_t *pol,
+                                   uint32_t requested_ent);
+
+/*
+ * Built-in Wave 47 container path and entitlement matrix self-test.
+ * Returns 0 on PASS, negative on failure.
+ */
+int kira_w47_ios_container_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

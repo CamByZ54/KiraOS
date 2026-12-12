@@ -2402,3 +2402,143 @@ cleanup:
     (void)unlink(tmp_path);
     return rc;
 }
+
+/* -------------------------------------------------------------------------
+ * Wave 47 N210: Kira-Waydroid-GPUFence (Explicit Sync Timeline Handoff)
+ * ------------------------------------------------------------------------- */
+
+int kira_w47_gpufence_init(kira_w47_gpufence_timeline_t *tl,
+                           uint32_t max_timeout_ms) {
+    if (!tl) {
+        return -EINVAL;
+    }
+    memset(tl, 0, sizeof(*tl));
+    if (max_timeout_ms < KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS) {
+        max_timeout_ms = KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS;
+    } else if (max_timeout_ms > KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS) {
+        max_timeout_ms = KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS;
+    }
+    tl->max_timeout_ms = max_timeout_ms;
+    return 0;
+}
+
+int kira_w47_gpufence_submit(kira_w47_gpufence_timeline_t *tl,
+                             uint64_t sync_point,
+                             int acquire_fd) {
+    if (!tl) {
+        return -EINVAL;
+    }
+    if (tl->max_timeout_ms < KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS ||
+        tl->max_timeout_ms > KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS) {
+        return -EINVAL;
+    }
+    if (acquire_fd < -1) {
+        return -EINVAL;
+    }
+    if (sync_point <= tl->pending_point) {
+        return -EINVAL;
+    }
+    tl->pending_point = sync_point;
+    return 0;
+}
+
+int kira_w47_gpufence_signal(kira_w47_gpufence_timeline_t *tl,
+                             uint64_t sync_point,
+                             uint32_t waited_ms) {
+    if (!tl) {
+        return -EINVAL;
+    }
+    if (tl->max_timeout_ms < KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS ||
+        tl->max_timeout_ms > KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS) {
+        return -EINVAL;
+    }
+    if (sync_point <= tl->last_signaled || sync_point > tl->pending_point) {
+        return -EINVAL;
+    }
+    tl->last_signaled = sync_point;
+    if (waited_ms > tl->max_timeout_ms) {
+        if (tl->timeout_drops < UINT32_MAX) {
+            tl->timeout_drops++;
+        }
+        return -ETIMEDOUT;
+    }
+    if (tl->completed_frames < UINT32_MAX) {
+        tl->completed_frames++;
+    }
+    return 0;
+}
+
+int kira_w47_waydroid_gpufence_selftest(void) {
+    kira_w47_gpufence_timeline_t tl;
+
+    /* NULL argument and timeout clamping checks */
+    if (kira_w47_gpufence_init(NULL, 16U) != -EINVAL ||
+        kira_w47_gpufence_submit(NULL, 1ULL, -1) != -EINVAL ||
+        kira_w47_gpufence_signal(NULL, 1ULL, 0U) != -EINVAL) {
+        return -1;
+    }
+
+    if (kira_w47_gpufence_init(&tl, 0U) != 0 ||
+        tl.max_timeout_ms != KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS) {
+        return -1;
+    }
+    if (kira_w47_gpufence_init(&tl, 5000U) != 0 ||
+        tl.max_timeout_ms != KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS) {
+        return -1;
+    }
+    if (kira_w47_gpufence_init(&tl, 16U) != 0 ||
+        tl.max_timeout_ms != 16U ||
+        tl.last_signaled != 0ULL ||
+        tl.pending_point != 0ULL ||
+        tl.timeout_drops != 0U ||
+        tl.completed_frames != 0U) {
+        return -1;
+    }
+
+    /* Invalid fd and non-monotonic zero sync_point rejection */
+    if (kira_w47_gpufence_submit(&tl, 1ULL, -2) != -EINVAL ||
+        kira_w47_gpufence_submit(&tl, 0ULL, -1) != -EINVAL ||
+        kira_w47_gpufence_signal(&tl, 1ULL, 1U) != -EINVAL) {
+        return -1;
+    }
+
+    /* Monotonic submit -> signal handoff (implicit-free explicit sync fd = -1) */
+    if (kira_w47_gpufence_submit(&tl, 1ULL, -1) != 0 ||
+        tl.pending_point != 1ULL) {
+        return -1;
+    }
+    if (kira_w47_gpufence_signal(&tl, 1ULL, 4U) != 0 ||
+        tl.last_signaled != 1ULL ||
+        tl.completed_frames != 1U ||
+        tl.timeout_drops != 0U) {
+        return -1;
+    }
+
+    /* Reject non-monotonic replay on submit and signal */
+    if (kira_w47_gpufence_submit(&tl, 1ULL, 0) != -EINVAL ||
+        kira_w47_gpufence_submit(&tl, 0ULL, 0) != -EINVAL ||
+        kira_w47_gpufence_signal(&tl, 1ULL, 2U) != -EINVAL ||
+        kira_w47_gpufence_signal(&tl, 2ULL, 2U) != -EINVAL) {
+        return -1;
+    }
+
+    /* Bounded timeout drop accounting with valid acquire_fd >= 0 */
+    if (kira_w47_gpufence_submit(&tl, 2ULL, 3) != 0 ||
+        kira_w47_gpufence_signal(&tl, 2ULL, 25U) != -ETIMEDOUT ||
+        tl.last_signaled != 2ULL ||
+        tl.timeout_drops != 1U ||
+        tl.completed_frames != 1U) {
+        return -1;
+    }
+
+    /* Recovery on boundary waited_ms == max_timeout_ms */
+    if (kira_w47_gpufence_submit(&tl, 3ULL, 0) != 0 ||
+        kira_w47_gpufence_signal(&tl, 3ULL, 16U) != 0 ||
+        tl.last_signaled != 3ULL ||
+        tl.completed_frames != 2U ||
+        tl.timeout_drops != 1U) {
+        return -1;
+    }
+
+    return 0;
+}

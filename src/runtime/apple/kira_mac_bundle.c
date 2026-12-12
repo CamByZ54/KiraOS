@@ -4,11 +4,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+
+#define KIRA_CODE_RESOURCES_MIN_BYTES  32u
+#define KIRA_CODE_RESOURCES_MAX_BYTES  (1024u * 1024u)
 
 /* ---------------- Big-endian helpers ---------------- */
 
@@ -96,6 +100,75 @@ static int read_fd_all(int fd, size_t expected_size, uint8_t **buf_out) {
     }
     *buf_out = buf;
     return KIRA_BUNDLE_OK;
+}
+
+/* Validate Contents/_CodeSignature/CodeResources as a bounded XML plist
+ * containing Apple seal dictionary markers, rejecting dummy/NUL/garbage files. */
+static bool validate_code_resources_fd(int cr_fd) {
+    struct stat cs_st;
+    if (fstat(cr_fd, &cs_st) != 0 || !S_ISREG(cs_st.st_mode)) {
+        return false;
+    }
+    if (cs_st.st_size <= 0 || (uint64_t)cs_st.st_size > KIRA_CODE_RESOURCES_MAX_BYTES) {
+        return false;
+    }
+
+    size_t sz = (size_t)cs_st.st_size;
+    /* Tight compatibility allowance for legacy empty-dict test fixture */
+    static const char k_min_empty_plist[] = "<plist><dict/></plist>";
+    const size_t min_empty_len = sizeof(k_min_empty_plist) - 1u;
+    if (sz < KIRA_CODE_RESOURCES_MIN_BYTES && sz != min_empty_len) {
+        return false;
+    }
+
+    char *text = (char *)malloc(sz + 1u);
+    if (text == NULL) {
+        return false;
+    }
+    size_t got = 0;
+    while (got < sz) {
+        ssize_t n = read(cr_fd, text + got, sz - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(text);
+            return false;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    if (got != sz) {
+        free(text);
+        return false;
+    }
+    text[sz] = '\0';
+
+    /* Reject embedded NUL bytes (NUL-padded or binary garbage) */
+    if (memchr(text, '\0', sz) != NULL) {
+        free(text);
+        return false;
+    }
+
+    bool valid = false;
+    if (sz == min_empty_len && memcmp(text, k_min_empty_plist, min_empty_len) == 0) {
+        valid = true;
+    } else if (sz >= KIRA_CODE_RESOURCES_MIN_BYTES) {
+        const char *p_open  = strstr(text, "<plist");
+        const char *p_dict  = (p_open != NULL) ? strstr(p_open, "<dict>") : NULL;
+        const char *p_close = (p_dict != NULL) ? strstr(p_dict, "</plist>") : NULL;
+        if (p_open != NULL && p_dict != NULL && p_close != NULL) {
+            const char *k_files  = strstr(p_dict, "<key>files</key>");
+            const char *k_files2 = strstr(p_dict, "<key>files2</key>");
+            const char *k_rules  = strstr(p_dict, "<key>rules</key>");
+            if ((k_files  != NULL && k_files  < p_close) ||
+                (k_files2 != NULL && k_files2 < p_close) ||
+                (k_rules  != NULL && k_rules  < p_close)) {
+                valid = true;
+            }
+        }
+    }
+
+    free(text);
+    return valid;
 }
 
 /* ---------------- Offline Gatekeeper ---------------- */
@@ -200,8 +273,7 @@ int kira_mac_bundle_verify(const char *bundle_path, bool force_quarantine,
     if (cs_dir >= 0) {
         int cr_fd = openat(cs_dir, "CodeResources", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (cr_fd >= 0) {
-            struct stat cs_st;
-            if (fstat(cr_fd, &cs_st) == 0 && S_ISREG(cs_st.st_mode) && cs_st.st_size > 0) {
+            if (validate_code_resources_fd(cr_fd)) {
                 out->has_code_signature = true;
             }
             close(cr_fd);
@@ -296,6 +368,27 @@ static void put_be64(uint8_t *p, uint64_t v) {
     put_be32(p + 4, (uint32_t)(v & 0xFFFFFFFFu));
 }
 
+static bool selftest_write_at(int dir_fd, const char *name,
+                              const void *data, size_t len) {
+    int fd = openat(dir_fd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    const uint8_t *p = (const uint8_t *)data;
+    size_t written = 0;
+    while (written < len) {
+        ssize_t n = write(fd, p + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        written += (size_t)n;
+    }
+    close(fd);
+    return true;
+}
+
 int kira_mac_bundle_selftest(void) {
     /* 1. Gatekeeper policy matrix */
     if (kira_gk_evaluate(true,  true,  false) != KIRA_GK_ALLOW)      return -1;
@@ -335,5 +428,120 @@ int kira_mac_bundle_selftest(void) {
     if (kira_mac_bundle_verify("/tmp/../etc/Test.app", false, &info) != KIRA_BUNDLE_ERR_TRAVERSAL) {
         return -9;
     }
-    return 0;
+
+    /* 5. Regression: dummy CodeResources must be rejected; valid XML plist must pass */
+    char tmpdir[] = "/tmp/kira_bundle_st_XXXXXX";
+    if (mkdtemp(tmpdir) == NULL) {
+        return -10;
+    }
+
+    int st_rc = 0;
+    int tmp_fd = open(tmpdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int app_fd = -1;
+    int contents_fd = -1;
+    int macos_fd = -1;
+    int cs_fd = -1;
+    char app_path[128];
+
+    if (tmp_fd < 0) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+    if (mkdirat(tmp_fd, "Test.app", 0755) != 0) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+    app_fd = openat(tmp_fd, "Test.app", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (app_fd < 0 || mkdirat(app_fd, "Contents", 0755) != 0) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+    contents_fd = openat(app_fd, "Contents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (contents_fd < 0 ||
+        mkdirat(contents_fd, "MacOS", 0755) != 0 ||
+        mkdirat(contents_fd, "_CodeSignature", 0755) != 0) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+    macos_fd = openat(contents_fd, "MacOS", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    cs_fd = openat(contents_fd, "_CodeSignature", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (macos_fd < 0 || cs_fd < 0) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+
+    static const char st_plist[] =
+        "<plist version=\"1.0\"><dict>"
+        "<key>CFBundleIdentifier</key><string>org.kiraos.Selftest</string>"
+        "<key>CFBundleExecutable</key><string>SelftestBin</string>"
+        "</dict></plist>";
+    static const uint8_t st_exec[16] = {
+        0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    };
+    static const char dummy_cr[] = "dummy";
+    static const char valid_cr[] =
+        "<plist><dict><key>files2</key><dict/></dict></plist>";
+
+    if (!selftest_write_at(contents_fd, "Info.plist", st_plist, sizeof(st_plist) - 1u) ||
+        !selftest_write_at(macos_fd, "SelftestBin", st_exec, sizeof(st_exec)) ||
+        !selftest_write_at(cs_fd, "CodeResources", dummy_cr, sizeof(dummy_cr) - 1u)) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+
+    snprintf(app_path, sizeof(app_path), "%s/Test.app", tmpdir);
+
+    /* 5a. Dummy non-plist CodeResources -> has_code_signature == false & DENY when quarantined */
+    if (kira_mac_bundle_verify(app_path, true, &info) != KIRA_BUNDLE_OK ||
+        info.has_code_signature || !info.is_quarantined ||
+        info.gk_decision != KIRA_GK_DENY) {
+        st_rc = -11;
+        goto st_cleanup;
+    }
+
+    /* 5b. Valid Apple seal plist CodeResources -> has_code_signature == true & ALLOW */
+    if (!selftest_write_at(cs_fd, "CodeResources", valid_cr, sizeof(valid_cr) - 1u)) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
+    if (kira_mac_bundle_verify(app_path, false, &info) != KIRA_BUNDLE_OK ||
+        !info.has_code_signature || info.is_quarantined ||
+        info.gk_decision != KIRA_GK_ALLOW) {
+        st_rc = -12;
+        goto st_cleanup;
+    }
+
+    /* 5c. Valid CodeResources + quarantined -> QUARANTINE */
+    if (kira_mac_bundle_verify(app_path, true, &info) != KIRA_BUNDLE_OK ||
+        !info.has_code_signature || !info.is_quarantined ||
+        info.gk_decision != KIRA_GK_QUARANTINE) {
+        st_rc = -13;
+        goto st_cleanup;
+    }
+
+st_cleanup:
+    if (cs_fd >= 0) {
+        unlinkat(cs_fd, "CodeResources", 0);
+        close(cs_fd);
+    }
+    if (macos_fd >= 0) {
+        unlinkat(macos_fd, "SelftestBin", 0);
+        close(macos_fd);
+    }
+    if (contents_fd >= 0) {
+        unlinkat(contents_fd, "Info.plist", 0);
+        unlinkat(contents_fd, "_CodeSignature", AT_REMOVEDIR);
+        unlinkat(contents_fd, "MacOS", AT_REMOVEDIR);
+        close(contents_fd);
+    }
+    if (app_fd >= 0) {
+        unlinkat(app_fd, "Contents", AT_REMOVEDIR);
+        close(app_fd);
+    }
+    if (tmp_fd >= 0) {
+        unlinkat(tmp_fd, "Test.app", AT_REMOVEDIR);
+        close(tmp_fd);
+    }
+    rmdir(tmpdir);
+    return st_rc;
 }

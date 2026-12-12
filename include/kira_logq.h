@@ -245,6 +245,64 @@ int kira_logq_format_json(const kira_logq_entry_t *entry,
                           char *buf,
                           size_t buf_size);
 
+/* -------------------------------------------------------------------------
+ * Wave 47 / N199 Kira-EventLog — Tamper-Evident Structured Event Chain
+ * ------------------------------------------------------------------------- */
+
+#define KIRA_W47_EVENT_MSG_MAX   256u
+#define KIRA_W47_EVENT_HASH_IV   UINT64_C(0xcbf29ce484222325)
+
+/* Caller-allocated tamper-evident event chain state (0 B .bss) */
+typedef struct {
+    uint64_t seq;
+    uint64_t chain_hash;
+    uint32_t dropped;
+} kira_w47_event_chain_t;
+
+/*
+ * Initializes a caller-allocated event chain to seq=0, dropped=0, and
+ * chain_hash=seed (or KIRA_W47_EVENT_HASH_IV when seed == 0).
+ */
+void kira_w47_event_chain_init(kira_w47_event_chain_t *ch, uint64_t seed);
+
+/*
+ * Appends a structured event record to `ch`, sanitizing control characters
+ * and newlines in `msg` to prevent log injection, formatting a bounded `%.*s`
+ * line into `out_line[out_sz]`, and advancing `ch->seq` and `ch->chain_hash`.
+ *
+ * On truncation (`out_sz` too small for the complete line), `out_line` is
+ * safely NUL-terminated, `ch->dropped` is incremented, chain state is left
+ * unchanged, and KIRA_LOGQ_ERR_NOMEM is returned.
+ *
+ * Returns formatted byte length (excluding NUL) on success, or negative
+ * kira_logq_err_t on invalid arguments or truncation.
+ */
+int kira_w47_event_append(kira_w47_event_chain_t *ch,
+                          uint32_t facility,
+                          uint8_t severity,
+                          const char *msg,
+                          char *out_line,
+                          size_t out_sz);
+
+/*
+ * Recomputes the deterministic 64-bit keyed chain digest for a single step
+ * and compares it against `expected_hash`.
+ * Returns 0 on match, -1 on tamper or invalid arguments.
+ */
+int kira_w47_event_verify_step(uint64_t prev_hash,
+                               uint64_t seq,
+                               uint32_t facility,
+                               uint8_t severity,
+                               const char *sanitized_msg,
+                               uint64_t expected_hash);
+
+/*
+ * Built-in self-test exercising multi-record chaining, CRLF/control-character
+ * log-injection neutralization, truncation guard, and tamper detection.
+ * Returns 0 on pass, negative error code on failure.
+ */
+int kira_w47_eventlog_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

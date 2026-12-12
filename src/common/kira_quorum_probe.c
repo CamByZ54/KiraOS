@@ -6,6 +6,7 @@
 #include "kira_quorum_probe.h"
 #include "kira_crypto.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define KIRA_FS_ALL_MASK    (KIRA_FS_EXT4 | KIRA_FS_FAT | KIRA_FS_NTFS | \
@@ -234,7 +235,10 @@ kira_probe_rc_t kira_qprobe_verify_cap(const kira_mount_cap_t *cap,
 }
 
 int kira_qprobe_selftest(void) {
-    static uint8_t buf[KIRA_PROBE_SNAP_BYTES];
+    uint8_t *buf = (uint8_t *)calloc(1U, KIRA_PROBE_SNAP_BYTES);
+    if (!buf) return -1;
+
+    int rc = 0;
     uint8_t key[32];
     for (size_t i = 0; i < 32U; i++) key[i] = (uint8_t)(0xA5U ^ (uint8_t)i);
 
@@ -242,65 +246,66 @@ int kira_qprobe_selftest(void) {
     kira_mount_cap_t cap;
 
     /* 1. Geometry & unrecognized checks */
-    memset(buf, 0, sizeof(buf));
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 300U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) return -1;
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 8192U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) return -2;
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 4096ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) return -3;
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_UNRECOGNIZED) return -4;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 300U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) { rc = -1; goto out; }
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 8192U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) { rc = -2; goto out; }
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 4096ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) { rc = -3; goto out; }
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_UNRECOGNIZED) { rc = -4; goto out; }
 
     /* 2. Valid ext4 with verified CRC32C + removable cap + verify */
     buf[1024U + 56U] = 0x53U; buf[1024U + 57U] = 0xEFU;
     wr_le32(buf + 1024U + 100U, 0x0400U);
     memcpy(buf + 1024U + 120U, "KIRA_ROOT", 9U);
     wr_le32(buf + 1024U + 1020U, crc32c_raw(0xFFFFFFFFU, buf + 1024U, 1020U));
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_OK) return -5;
-    if (v.match_mask != KIRA_FS_EXT4 || (v.csum_ok_mask & KIRA_FS_EXT4) == 0U) return -6;
-    if (kira_qprobe_mint_cap(&v, 7ULL, 1ULL, true, key, &cap) != KIRA_PROBE_OK) return -7;
-    if (cap.locked_mount_flags != (KIRA_PROBE_MNT_NOSUID | KIRA_PROBE_MNT_NODEV | KIRA_PROBE_MNT_NOEXEC)) return -8;
-    if (kira_qprobe_verify_cap(&cap, buf, sizeof(buf), key) != KIRA_PROBE_OK) return -9;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_OK) { rc = -5; goto out; }
+    if (v.match_mask != KIRA_FS_EXT4 || (v.csum_ok_mask & KIRA_FS_EXT4) == 0U) { rc = -6; goto out; }
+    if (kira_qprobe_mint_cap(&v, 7ULL, 1ULL, true, key, &cap) != KIRA_PROBE_OK) { rc = -7; goto out; }
+    if (cap.locked_mount_flags != (KIRA_PROBE_MNT_NOSUID | KIRA_PROBE_MNT_NODEV | KIRA_PROBE_MNT_NOEXEC)) { rc = -8; goto out; }
+    if (kira_qprobe_verify_cap(&cap, buf, KIRA_PROBE_SNAP_BYTES, key) != KIRA_PROBE_OK) { rc = -9; goto out; }
 
     /* 3. TOCTOU mismatch & MAC tamper */
     buf[0] ^= 0x01U;
-    if (kira_qprobe_verify_cap(&cap, buf, sizeof(buf), key) != KIRA_PROBE_TOCTOU_MISMATCH) return -10;
+    if (kira_qprobe_verify_cap(&cap, buf, KIRA_PROBE_SNAP_BYTES, key) != KIRA_PROBE_TOCTOU_MISMATCH) { rc = -10; goto out; }
     buf[0] ^= 0x01U;
     cap.locked_mount_flags ^= KIRA_PROBE_MNT_NOEXEC;
-    if (kira_qprobe_verify_cap(&cap, buf, sizeof(buf), key) != KIRA_PROBE_BAD_MAC) return -11;
+    if (kira_qprobe_verify_cap(&cap, buf, KIRA_PROBE_SNAP_BYTES, key) != KIRA_PROBE_BAD_MAC) { rc = -11; goto out; }
 
     /* 4. Polyglot conflict (ext4 + FAT) */
     buf[0] = 0xEBU; buf[11] = 0x00U; buf[12] = 0x02U;
     buf[19] = 0x00U; buf[20] = 0x08U; buf[510] = 0x55U; buf[511] = 0xAAU;
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_POLYGLOT_CONFLICT) return -12;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_POLYGLOT_CONFLICT) { rc = -12; goto out; }
 
     /* 5. ISO9660 + UDF Bridge allowlist -> resolves to UDF + removable RDONLY */
-    memset(buf, 0, sizeof(buf));
+    memset(buf, 0, KIRA_PROBE_SNAP_BYTES);
     memcpy(buf + 32768U, "\x01" "CD001", 6U);
     memcpy(buf + 34816U + 1U, "NSR02", 5U);
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 2048U, 1048576ULL, &v) != KIRA_PROBE_OK) return -13;
-    if (v.match_mask != KIRA_FS_BRIDGE_MASK) return -14;
-    if (kira_qprobe_mint_cap(&v, 9ULL, 2ULL, true, key, &cap) != KIRA_PROBE_OK) return -15;
-    if (cap.fs_bit != KIRA_FS_UDF || (cap.locked_mount_flags & KIRA_PROBE_MNT_RDONLY) == 0U) return -16;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 2048U, 1048576ULL, &v) != KIRA_PROBE_OK) { rc = -13; goto out; }
+    if (v.match_mask != KIRA_FS_BRIDGE_MASK) { rc = -14; goto out; }
+    if (kira_qprobe_mint_cap(&v, 9ULL, 2ULL, true, key, &cap) != KIRA_PROBE_OK) { rc = -15; goto out; }
+    if (cap.fs_bit != KIRA_FS_UDF || (cap.locked_mount_flags & KIRA_PROBE_MNT_RDONLY) == 0U) { rc = -16; goto out; }
 
     /* 6. NTFS valid & MFT LCN overflow rejection */
-    memset(buf, 0, sizeof(buf));
+    memset(buf, 0, KIRA_PROBE_SNAP_BYTES);
     memcpy(buf + 3U, "NTFS    ", 8U);
     buf[11] = 0x00U; buf[12] = 0x02U; buf[13] = 8U;
     wr_le64(buf + 48U, 4ULL);
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_OK) return -17;
-    if (v.match_mask != KIRA_FS_NTFS) return -18;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_OK) { rc = -17; goto out; }
+    if (v.match_mask != KIRA_FS_NTFS) { rc = -18; goto out; }
     wr_le64(buf + 48U, UINT64_MAX);
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_UNRECOGNIZED) return -19;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_UNRECOGNIZED) { rc = -19; goto out; }
 
     /* 7. EROFS detection */
-    memset(buf, 0, sizeof(buf));
+    memset(buf, 0, KIRA_PROBE_SNAP_BYTES);
     wr_le32(buf + 1024U, 0xE0F5E1E2U);
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 4096U, 1048576ULL, &v) != KIRA_PROBE_OK) return -20;
-    if (v.match_mask != KIRA_FS_EROFS) return -21;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 4096U, 1048576ULL, &v) != KIRA_PROBE_OK) { rc = -20; goto out; }
+    if (v.match_mask != KIRA_FS_EROFS) { rc = -21; goto out; }
 
     /* 8. Truncated snapshot rejection (< KIRA_PROBE_SNAP_BYTES) */
-    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES - 1U, 4096U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) return -22;
-    if (kira_qprobe_verify_cap(&cap, buf, KIRA_PROBE_SNAP_BYTES - 1U, key) != KIRA_PROBE_BAD_GEOMETRY) return -23;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES - 1U, 4096U, 1048576ULL, &v) != KIRA_PROBE_BAD_GEOMETRY) { rc = -22; goto out; }
+    if (kira_qprobe_verify_cap(&cap, buf, KIRA_PROBE_SNAP_BYTES - 1U, key) != KIRA_PROBE_BAD_GEOMETRY) { rc = -23; goto out; }
 
-    return 0;
+out:
+    free(buf);
+    return rc;
 }
 
 /* ======================== N69 Kira-MountArk Lease Table ======================== */
@@ -428,50 +433,55 @@ int kira_mark_release_lease(kira_mountark_table_t *t, uint32_t slot_idx) {
 }
 
 int kira_mountark_w30_selftest(void) {
-    static uint8_t buf[KIRA_PROBE_SNAP_BYTES];
+    uint8_t *buf = (uint8_t *)calloc(1U, KIRA_PROBE_SNAP_BYTES);
+    if (!buf) return -1;
+
+    int rc = 0;
     uint8_t key[32];
     for (size_t i = 0; i < 32U; i++) key[i] = (uint8_t)(0x5AU ^ (uint8_t)i);
 
-    memset(buf, 0, sizeof(buf));
     buf[1024U + 56U] = 0x53U; buf[1024U + 57U] = 0xEFU;
     wr_le32(buf + 1024U + 100U, 0x0400U);
     wr_le32(buf + 1024U + 1020U, crc32c_raw(0xFFFFFFFFU, buf + 1024U, 1020U));
 
     kira_probe_verdict_t v;
     kira_mount_cap_t cap1, cap2, bad_cap;
-    if (kira_qprobe_eval_snapshot(buf, sizeof(buf), 512U, 1048576ULL, &v) != KIRA_PROBE_OK) return -1;
-    if (kira_qprobe_mint_cap(&v, 7ULL, 1ULL, true, key, &cap1) != KIRA_PROBE_OK) return -2;
-    if (kira_qprobe_mint_cap(&v, 8ULL, 1ULL, true, key, &cap2) != KIRA_PROBE_OK) return -3;
+    if (kira_qprobe_eval_snapshot(buf, KIRA_PROBE_SNAP_BYTES, 512U, 1048576ULL, &v) != KIRA_PROBE_OK) { rc = -1; goto out; }
+    if (kira_qprobe_mint_cap(&v, 7ULL, 1ULL, true, key, &cap1) != KIRA_PROBE_OK) { rc = -2; goto out; }
+    if (kira_qprobe_mint_cap(&v, 8ULL, 1ULL, true, key, &cap2) != KIRA_PROBE_OK) { rc = -3; goto out; }
 
     kira_mountark_table_t tbl;
     kira_mark_table_init(&tbl, 10, 11);
-    if (tbl.next_epoch != 1ULL || tbl.tombstone_fd != 10 || tbl.media_root_fd != 11) return -4;
+    if (tbl.next_epoch != 1ULL || tbl.tombstone_fd != 10 || tbl.media_root_fd != 11) { rc = -4; goto out; }
 
     /* 1. Acquire two cloned-USB leases -> unique monotonic slot_names */
     uint32_t s0 = 99U, s1 = 99U, s2 = 99U;
-    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 4026531840ULL, 1000ULL, 60000ULL, &s0) != 0) return -5;
-    if (kira_mark_acquire_lease(&tbl, key, &cap2, 8ULL, 1ULL, 4026531840ULL, 1000ULL, 60000ULL, &s1) != 0) return -6;
-    if (tbl.active_count != 2U || tbl.slots[s0].lease_epoch != 1ULL || tbl.slots[s1].lease_epoch != 2ULL) return -7;
+    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 4026531840ULL, 1000ULL, 60000ULL, &s0) != 0) { rc = -5; goto out; }
+    if (kira_mark_acquire_lease(&tbl, key, &cap2, 8ULL, 1ULL, 4026531840ULL, 1000ULL, 60000ULL, &s1) != 0) { rc = -6; goto out; }
+    if (tbl.active_count != 2U || tbl.slots[s0].lease_epoch != 1ULL || tbl.slots[s1].lease_epoch != 2ULL) { rc = -7; goto out; }
     if (strncmp(tbl.slots[s0].slot_name, "ext4-", 5U) != 0 ||
-        strcmp(tbl.slots[s0].slot_name, tbl.slots[s1].slot_name) == 0) return -8;
+        strcmp(tbl.slots[s0].slot_name, tbl.slots[s1].slot_name) == 0) { rc = -8; goto out; }
 
     /* 2. Reject forged HMAC and polyglot multi-bit fs_bit */
     bad_cap = cap1;
     bad_cap.hmac_tag[0] ^= 0xFFU;
-    if (kira_mark_acquire_lease(&tbl, key, &bad_cap, 7ULL, 1ULL, 1ULL, 1000ULL, 1000ULL, &s2) >= 0) return -9;
+    if (kira_mark_acquire_lease(&tbl, key, &bad_cap, 7ULL, 1ULL, 1ULL, 1000ULL, 1000ULL, &s2) >= 0) { rc = -9; goto out; }
     bad_cap = cap1;
     bad_cap.fs_bit = KIRA_FS_EXT4 | KIRA_FS_FAT;
-    if (kira_mark_acquire_lease(&tbl, key, &bad_cap, 7ULL, 1ULL, 1ULL, 1000ULL, 1000ULL, &s2) >= 0) return -10;
+    if (kira_mark_acquire_lease(&tbl, key, &bad_cap, 7ULL, 1ULL, 1ULL, 1000ULL, 1000ULL, &s2) >= 0) { rc = -10; goto out; }
 
     /* 3. Quarantine dev 7 + enforce 3 s cooldown + allow re-acquire after expiry */
-    if (kira_mark_quarantine_dev(&tbl, 7ULL, 1000000000ULL) != 0) return -11;
-    if (tbl.active_count != 1U || tbl.quar_count != 1U || tbl.slots[s0].state != KIRA_MARK_QUARANTINED) return -12;
-    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 1ULL, 3999999999ULL, 60000ULL, &s2) >= 0) return -13;
-    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 1ULL, 4000000000ULL, 60000ULL, &s2) != 0) return -14;
-    if (tbl.quar_count != 0U || tbl.active_count != 2U || tbl.slots[s2].lease_epoch != 3ULL) return -15;
+    if (kira_mark_quarantine_dev(&tbl, 7ULL, 1000000000ULL) != 0) { rc = -11; goto out; }
+    if (tbl.active_count != 1U || tbl.quar_count != 1U || tbl.slots[s0].state != KIRA_MARK_QUARANTINED) { rc = -12; goto out; }
+    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 1ULL, 3999999999ULL, 60000ULL, &s2) >= 0) { rc = -13; goto out; }
+    if (kira_mark_acquire_lease(&tbl, key, &cap1, 7ULL, 1ULL, 1ULL, 4000000000ULL, 60000ULL, &s2) != 0) { rc = -14; goto out; }
+    if (tbl.quar_count != 0U || tbl.active_count != 2U || tbl.slots[s2].lease_epoch != 3ULL) { rc = -15; goto out; }
 
     /* 4. Release lease + reject double release / OOB */
-    if (kira_mark_release_lease(&tbl, s1) != 0 || tbl.active_count != 1U) return -16;
-    if (kira_mark_release_lease(&tbl, s1) >= 0 || kira_mark_release_lease(&tbl, KIRA_MARK_MAX_SLOTS) >= 0) return -17;
-    return 0;
+    if (kira_mark_release_lease(&tbl, s1) != 0 || tbl.active_count != 1U) { rc = -16; goto out; }
+    if (kira_mark_release_lease(&tbl, s1) >= 0 || kira_mark_release_lease(&tbl, KIRA_MARK_MAX_SLOTS) >= 0) { rc = -17; goto out; }
+
+out:
+    free(buf);
+    return rc;
 }

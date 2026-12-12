@@ -491,4 +491,33 @@ int kira_wd_binder_thaw(int binder_fd,
 
 int kira_wd_w31_selftest(void);
 
+
+/* -------------------------------------------------------------------------
+ * Wave 47 N210: Kira-Waydroid-GPUFence (Explicit Sync Timeline Handoff)
+ * ------------------------------------------------------------------------- */
+
+#define KIRA_W47_GPUFENCE_MIN_TIMEOUT_MS 1U
+#define KIRA_W47_GPUFENCE_MAX_TIMEOUT_MS 1000U
+
+typedef struct kira_w47_gpufence_timeline {
+    uint64_t last_signaled;
+    uint64_t pending_point;
+    uint32_t max_timeout_ms;
+    uint32_t timeout_drops;
+    uint32_t completed_frames;
+} kira_w47_gpufence_timeline_t;
+
+int kira_w47_gpufence_init(kira_w47_gpufence_timeline_t *tl,
+                           uint32_t max_timeout_ms);
+
+int kira_w47_gpufence_submit(kira_w47_gpufence_timeline_t *tl,
+                             uint64_t sync_point,
+                             int acquire_fd);
+
+int kira_w47_gpufence_signal(kira_w47_gpufence_timeline_t *tl,
+                             uint64_t sync_point,
+                             uint32_t waited_ms);
+
+int kira_w47_waydroid_gpufence_selftest(void);
+
 #endif /* KIRA_WAYDROID_H */
