@@ -276,6 +276,58 @@ int kira_w47_metal4_cache_load(const char *cache_dir,
 /* Self-test: store -> warm load, corruption rejection, invalid SPIR-V rejection */
 int kira_w47_metal4_cache_selftest(void);
 
+
+/*
+ * Wave 49 N218: Kira-Metal-VideoToolbox-HWDec (In-Place, 0 B .bss)
+ * Single-shot VAAPI -> VK_VIDEO -> SW_FALLBACK probe, 64-bit overflow-checked
+ * NV12/P010 dma-buf plane validation, and DEVICE_LOST/timeout sticky SW latch.
+ */
+typedef enum {
+    KIRA_W49_HWDEC_NONE        = 0,
+    KIRA_W49_HWDEC_VAAPI       = 1,
+    KIRA_W49_HWDEC_VK_VIDEO    = 2,
+    KIRA_W49_HWDEC_VIDEOTOOLBOX = 3,
+    KIRA_W49_HWDEC_SW_FALLBACK = 4
+} kira_w49_hwdec_backend_t;
+
+typedef enum {
+    KIRA_W49_HWDEC_FMT_NV12 = 0,
+    KIRA_W49_HWDEC_FMT_P010 = 1
+} kira_w49_hwdec_fmt_t;
+
+typedef struct {
+    uint64_t offset;
+    uint32_t stride;
+    uint32_t height;
+    uint64_t modifier;
+} kira_w49_dmabuf_plane_t;
+
+typedef struct {
+    kira_w49_hwdec_backend_t backend;
+    uint32_t                 fault_count;
+    uint8_t                  probed;
+    uint8_t                  sticky_sw_fallback;
+    uint8_t                  has_render_node;
+    uint8_t                  reserved;
+} kira_w49_hwdec_ctx_t;
+
+int kira_w49_hwdec_probe(kira_w49_hwdec_ctx_t *ctx,
+                         uint32_t has_render_node,
+                         uint32_t has_vaapi,
+                         uint32_t has_vk_video,
+                         uint32_t has_videotoolbox);
+
+int kira_w49_hwdec_validate_dmabuf(kira_w49_hwdec_fmt_t fmt,
+                                   uint32_t width,
+                                   uint32_t height,
+                                   const kira_w49_dmabuf_plane_t *planes,
+                                   size_t plane_count,
+                                   uint64_t backing_size);
+
+int kira_w49_hwdec_on_fault(kira_w49_hwdec_ctx_t *ctx, uint32_t device_lost);
+
+int kira_w49_hwdec_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

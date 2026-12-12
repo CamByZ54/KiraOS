@@ -1109,3 +1109,150 @@ cleanup:
     (void)rmdir(dir);
     return rc;
 }
+
+/* ---- Wave 49 N218: Kira-Metal-VideoToolbox-HWDec (In-Place, 0 B .bss) ---- */
+int kira_w49_hwdec_probe(kira_w49_hwdec_ctx_t *ctx,
+                         uint32_t has_render_node,
+                         uint32_t has_vaapi,
+                         uint32_t has_vk_video,
+                         uint32_t has_videotoolbox) {
+    if (ctx == NULL) {
+        return -EINVAL;
+    }
+    if (ctx->probed != 0U) {
+        return 0;
+    }
+    ctx->probed = 1U;
+    ctx->fault_count = 0U;
+    ctx->has_render_node = (has_render_node != 0U) ? 1U : 0U;
+    ctx->sticky_sw_fallback = 0U;
+
+    if (has_videotoolbox != 0U) {
+        ctx->backend = KIRA_W49_HWDEC_VIDEOTOOLBOX;
+        return 0;
+    }
+    if (has_render_node == 0U) {
+        ctx->backend = KIRA_W49_HWDEC_SW_FALLBACK;
+        ctx->sticky_sw_fallback = 1U;
+        return 0;
+    }
+    if (has_vaapi != 0U) {
+        ctx->backend = KIRA_W49_HWDEC_VAAPI;
+    } else if (has_vk_video != 0U) {
+        ctx->backend = KIRA_W49_HWDEC_VK_VIDEO;
+    } else {
+        ctx->backend = KIRA_W49_HWDEC_SW_FALLBACK;
+        ctx->sticky_sw_fallback = 1U;
+    }
+    return 0;
+}
+
+int kira_w49_hwdec_validate_dmabuf(kira_w49_hwdec_fmt_t fmt,
+                                   uint32_t width,
+                                   uint32_t height,
+                                   const kira_w49_dmabuf_plane_t *planes,
+                                   size_t plane_count,
+                                   uint64_t backing_size) {
+    size_t i = 0U;
+    uint32_t bpp = 0U;
+    if (planes == NULL || width == 0U || height == 0U ||
+        width > 16384U || height > 16384U || backing_size == 0U) {
+        return -EINVAL;
+    }
+    if (plane_count == 0U || plane_count > 2U) {
+        return -EINVAL;
+    }
+    if (fmt == KIRA_W49_HWDEC_FMT_NV12) {
+        bpp = 1U;
+    } else if (fmt == KIRA_W49_HWDEC_FMT_P010) {
+        bpp = 2U;
+    } else {
+        return -EINVAL;
+    }
+
+    for (i = 0U; i < plane_count; ++i) {
+        uint64_t min_stride = (uint64_t)width * (uint64_t)bpp;
+        uint32_t expected_h = (i == 0U) ? height : ((height + 1U) / 2U);
+        uint64_t plane_bytes = 0ULL;
+        uint64_t end = 0ULL;
+        if (planes[i].stride == 0U || (uint64_t)planes[i].stride < min_stride) {
+            return -EINVAL;
+        }
+        if (planes[i].height < expected_h) {
+            return -EINVAL;
+        }
+        if ((uint64_t)planes[i].height > 0ULL &&
+            (uint64_t)planes[i].stride > (UINT64_MAX / (uint64_t)planes[i].height)) {
+            return -EOVERFLOW;
+        }
+        plane_bytes = (uint64_t)planes[i].stride * (uint64_t)planes[i].height;
+        if (planes[i].offset > (UINT64_MAX - plane_bytes)) {
+            return -EOVERFLOW;
+        }
+        end = planes[i].offset + plane_bytes;
+        if (end > backing_size) {
+            return -ERANGE;
+        }
+    }
+    return 0;
+}
+
+int kira_w49_hwdec_on_fault(kira_w49_hwdec_ctx_t *ctx, uint32_t device_lost) {
+    if (ctx == NULL) {
+        return -EINVAL;
+    }
+    if (ctx->fault_count < UINT32_MAX) {
+        ctx->fault_count++;
+    }
+    if (device_lost != 0U || ctx->fault_count >= 2U) {
+        ctx->sticky_sw_fallback = 1U;
+        ctx->backend = KIRA_W49_HWDEC_SW_FALLBACK;
+    }
+    return (int)ctx->sticky_sw_fallback;
+}
+
+int kira_w49_hwdec_selftest(void) {
+    kira_w49_hwdec_ctx_t ctx;
+    kira_w49_dmabuf_plane_t planes[2];
+    memset(&ctx, 0, sizeof(ctx));
+
+    /* 1. Headless CI / virtio-gpu without render node latches SW immediately */
+    if (kira_w49_hwdec_probe(&ctx, 0U, 1U, 1U, 0U) != 0 ||
+        ctx.backend != KIRA_W49_HWDEC_SW_FALLBACK || ctx.sticky_sw_fallback != 1U) {
+        return -1;
+    }
+
+    /* 2. VAAPI -> VK_VIDEO probe and 2-fault sticky SW latch */
+    memset(&ctx, 0, sizeof(ctx));
+    if (kira_w49_hwdec_probe(&ctx, 1U, 0U, 1U, 0U) != 0 ||
+        ctx.backend != KIRA_W49_HWDEC_VK_VIDEO) {
+        return -2;
+    }
+    if (kira_w49_hwdec_on_fault(&ctx, 0U) != 0 || ctx.sticky_sw_fallback != 0U) {
+        return -3;
+    }
+    if (kira_w49_hwdec_on_fault(&ctx, 0U) != 1 ||
+        ctx.backend != KIRA_W49_HWDEC_SW_FALLBACK) {
+        return -4;
+    }
+
+    /* 3. Valid NV12 2-plane dma-buf + overflow/bounds rejection */
+    planes[0].offset = 0ULL;
+    planes[0].stride = 1920U;
+    planes[0].height = 1080U;
+    planes[0].modifier = 0ULL;
+    planes[1].offset = 1920ULL * 1080ULL;
+    planes[1].stride = 1920U;
+    planes[1].height = 540U;
+    planes[1].modifier = 0ULL;
+    if (kira_w49_hwdec_validate_dmabuf(KIRA_W49_HWDEC_FMT_NV12, 1920U, 1080U,
+                                       planes, 2U, 1920ULL * 1620ULL) != 0) {
+        return -5;
+    }
+    planes[1].offset = UINT64_MAX - 64ULL;
+    if (kira_w49_hwdec_validate_dmabuf(KIRA_W49_HWDEC_FMT_NV12, 1920U, 1080U,
+                                       planes, 2U, UINT64_MAX) != -EOVERFLOW) {
+        return -6;
+    }
+    return 0;
+}
