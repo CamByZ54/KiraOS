@@ -3,11 +3,73 @@
 #include "kira_arg_sanitize.h"
 
 #include <arpa/inet.h>
-#include <ctype.h>
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+static bool ascii_is_alpha(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool ascii_is_digit(unsigned char c) {
+    return c >= '0' && c <= '9';
+}
+
+static bool ascii_is_alnum(unsigned char c) {
+    return ascii_is_alpha(c) || ascii_is_digit(c);
+}
+
+static bool ascii_is_xdigit(unsigned char c) {
+    return ascii_is_digit(c) ||
+           (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+static bool ascii_is_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' ||
+           c == '\r' || c == '\v' || c == '\f';
+}
+
+static unsigned char ascii_to_lower(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (unsigned char)(c + ('a' - 'A'));
+    }
+    return c;
+}
+
+static size_t bounded_strnlen(const char *s, size_t max_len) {
+    size_t n = 0;
+    while (n < max_len && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+static bool has_substr(const char *s, size_t len, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || nlen > len) {
+        return false;
+    }
+    for (size_t i = 0; i <= len - nlen; i++) {
+        if (memcmp(s + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool has_pct_nul(const char *s, size_t len) {
+    if (len < 3) {
+        return false;
+    }
+    for (size_t i = 0; i <= len - 3; i++) {
+        if (s[i] == '%' && s[i + 1] == '0' && s[i + 2] == '0') {
+            return true;
+        }
+    }
+    return false;
+}
 
 static bool is_blocked_ipv4_bytes(const uint8_t b[4]) {
     uint8_t a = b[0];
@@ -49,16 +111,22 @@ static bool is_blocked_ipv4_bytes(const uint8_t b[4]) {
 }
 
 static bool is_blocked_ipv6_bytes(const uint8_t b[16]) {
-    bool first10_zero = true;
-    for (int i = 0; i < 10; i++) {
+    bool first8_zero = true;
+    for (int i = 0; i < 8; i++) {
         if (b[i] != 0) {
-            first10_zero = false;
+            first8_zero = false;
             break;
         }
     }
+    bool first10_zero = first8_zero && b[8] == 0 && b[9] == 0;
 
     /* IPv4-mapped IPv6 (::ffff:0:0/96): normalize to IPv4 and check */
     if (first10_zero && b[10] == 0xFFU && b[11] == 0xFFU) {
+        return is_blocked_ipv4_bytes(&b[12]);
+    }
+
+    /* IPv4-translated IPv6 (::ffff:0:0:0/96, RFC2765): check embedded IPv4 */
+    if (first8_zero && b[8] == 0xFFU && b[9] == 0xFFU && b[10] == 0 && b[11] == 0) {
         return is_blocked_ipv4_bytes(&b[12]);
     }
 
@@ -72,8 +140,11 @@ static bool is_blocked_ipv6_bytes(const uint8_t b[16]) {
         return is_blocked_ipv4_bytes(&b[12]);
     }
 
-    /* NAT64 well-known prefix (64:ff9b::/96): check embedded IPv4 */
+    /* NAT64 well-known prefix (64:ff9b::/96) and local-use (64:ff9b:1::/48) */
     if (b[0] == 0x00U && b[1] == 0x64U && b[2] == 0xFFU && b[3] == 0x9BU) {
+        if (b[4] == 0x00U && b[5] == 0x01U) {
+            return true;
+        }
         bool mid_zero = true;
         for (int i = 4; i < 12; i++) {
             if (b[i] != 0) {
@@ -83,6 +154,13 @@ static bool is_blocked_ipv6_bytes(const uint8_t b[16]) {
         }
         if (mid_zero) {
             return is_blocked_ipv4_bytes(&b[12]);
+        }
+    }
+
+    /* 6to4 prefix (2002::/16): check embedded IPv4 in bytes 2..5 */
+    if (b[0] == 0x20U && b[1] == 0x02U) {
+        if (is_blocked_ipv4_bytes(&b[2])) {
+            return true;
         }
     }
 
@@ -140,7 +218,7 @@ static bool has_control_char(const char *s, size_t len) {
 }
 
 static bool is_safe_exec_char(unsigned char c) {
-    if (isalnum(c)) {
+    if (ascii_is_alnum(c)) {
         return true;
     }
     switch (c) {
@@ -178,8 +256,8 @@ static int validate_exec(const char *raw, size_t len) {
         }
     }
 
-    /* Reject path traversal in exec args */
-    if (strstr(raw, "..") != NULL) {
+    /* Reject path traversal and percent-encoded NUL bytes in exec args */
+    if (has_substr(raw, len, "..") || has_pct_nul(raw, len)) {
         return -1;
     }
 
@@ -191,12 +269,12 @@ static int validate_exec(const char *raw, size_t len) {
         if (len == 2 || len > 48) {
             return -1;
         }
-        if (!isalpha((unsigned char)raw[2])) {
+        if (!ascii_is_alpha((unsigned char)raw[2])) {
             return -1;
         }
         for (size_t i = 3; i < len; i++) {
             unsigned char c = (unsigned char)raw[i];
-            if (!isalnum(c) && c != '-') {
+            if (!ascii_is_alnum(c) && c != '-') {
                 return -1;
             }
         }
@@ -210,8 +288,8 @@ static int validate_path(const char *raw, size_t len) {
         return -1;
     }
 
-    /* Reject leading '/' */
-    if (raw[0] == '/') {
+    /* Reject leading '/' and tilde home-directory expansion */
+    if (raw[0] == '/' || raw[0] == '~') {
         return -1;
     }
 
@@ -250,9 +328,9 @@ static int validate_sql(const char *raw, size_t len) {
     }
 
     /* Reject SQL line and block comments */
-    if (strstr(raw, "--") != NULL ||
-        strstr(raw, "/*") != NULL ||
-        strstr(raw, "*/") != NULL) {
+    if (has_substr(raw, len, "--") ||
+        has_substr(raw, len, "/*") ||
+        has_substr(raw, len, "*/")) {
         return -1;
     }
 
@@ -265,7 +343,7 @@ static bool starts_with_ci(const char *s, size_t len, const char *prefix) {
         return false;
     }
     for (size_t i = 0; i < plen; i++) {
-        if (tolower((unsigned char)s[i]) != tolower((unsigned char)prefix[i])) {
+        if (ascii_to_lower((unsigned char)s[i]) != ascii_to_lower((unsigned char)prefix[i])) {
             return false;
         }
     }
@@ -286,7 +364,7 @@ static bool validate_port_str(const char *p, size_t len) {
     }
     unsigned int port = 0;
     for (size_t i = 0; i < len; i++) {
-        if (!isdigit((unsigned char)p[i])) {
+        if (!ascii_is_digit((unsigned char)p[i])) {
             return false;
         }
         port = port * 10U + (unsigned int)(p[i] - '0');
@@ -315,13 +393,13 @@ static bool is_obfuscated_numeric_host(const char *host, size_t len) {
         }
         if (seg_len > 2 && host[start] == '0' && host[start + 1] == 'x') {
             for (size_t j = start + 2; j < start + seg_len; j++) {
-                if (!isxdigit((unsigned char)host[j])) {
+                if (!ascii_is_xdigit((unsigned char)host[j])) {
                     return false;
                 }
             }
         } else {
             for (size_t j = start; j < start + seg_len; j++) {
-                if (!isdigit((unsigned char)host[j])) {
+                if (!ascii_is_digit((unsigned char)host[j])) {
                     return false;
                 }
             }
@@ -334,13 +412,13 @@ static bool is_obfuscated_numeric_host(const char *host, size_t len) {
 }
 
 static int validate_url(const char *raw, size_t len) {
-    if (len == 0 || has_control_char(raw, len)) {
+    if (len == 0 || has_control_char(raw, len) || has_pct_nul(raw, len)) {
         return -1;
     }
 
     /* Reject whitespace anywhere in URL */
     for (size_t i = 0; i < len; i++) {
-        if (isspace((unsigned char)raw[i])) {
+        if (ascii_is_space((unsigned char)raw[i])) {
             return -1;
         }
     }
@@ -440,10 +518,10 @@ static int validate_url(const char *raw, size_t len) {
     char host_lc[256];
     for (size_t i = 0; i < host_len; i++) {
         unsigned char c = (unsigned char)auth[i];
-        if (!isalnum(c) && c != '.' && c != '-') {
+        if (!ascii_is_alnum(c) && c != '.' && c != '-') {
             return -1;
         }
-        host_lc[i] = (char)tolower(c);
+        host_lc[i] = (char)ascii_to_lower(c);
     }
     host_lc[host_len] = '\0';
 
@@ -452,13 +530,16 @@ static int validate_url(const char *raw, size_t len) {
     while (norm_len > 0 && host_lc[norm_len - 1] == '.') {
         norm_len--;
     }
-    if (norm_len == 0 || host_lc[0] == '.' || strstr(host_lc, "..") != NULL) {
+    if (norm_len == 0 || host_lc[0] == '.' || host_lc[0] == '-' ||
+        has_substr(host_lc, norm_len, "..")) {
         return -1;
     }
     host_lc[norm_len] = '\0';
 
-    /* Reject localhost, .localhost, .local, .internal */
+    /* Reject localhost, ip6-localhost/loopback, .localhost, .local, .internal */
     if (strcmp(host_lc, "localhost") == 0 ||
+        strcmp(host_lc, "ip6-localhost") == 0 ||
+        strcmp(host_lc, "ip6-loopback") == 0 ||
         ends_with_str(host_lc, norm_len, ".localhost") ||
         strcmp(host_lc, "local") == 0 ||
         ends_with_str(host_lc, norm_len, ".local") ||
@@ -485,15 +566,16 @@ static int validate_url(const char *raw, size_t len) {
 }
 
 int kira_arg_sanitize_sink(kira_sink_t sink, const char *raw, char *out, size_t cap) {
-    if (out != NULL && cap > 0) {
-        out[0] = '\0';
-    }
     if (raw == NULL || out == NULL || cap == 0) {
+        if (out != NULL && cap > 0) {
+            out[0] = '\0';
+        }
         return -1;
     }
 
-    size_t len = strlen(raw);
+    size_t len = bounded_strnlen(raw, cap);
     if (len == 0 || len >= cap) {
+        out[0] = '\0';
         return -1;
     }
 
@@ -512,14 +594,16 @@ int kira_arg_sanitize_sink(kira_sink_t sink, const char *raw, char *out, size_t 
             rc = validate_url(raw, len);
             break;
         default:
+            out[0] = '\0';
             return -1;
     }
 
     if (rc != 0) {
+        out[0] = '\0';
         return -1;
     }
 
-    memcpy(out, raw, len + 1);
+    memmove(out, raw, len + 1);
     return 0;
 }
 
@@ -540,8 +624,17 @@ int kira_arg_sanitize_is_privileged_tool(const char *tool_name) {
         return 0;
     }
 
+    const char *base = tool_name;
+    const char *slash = strrchr(tool_name, '/');
+    if (slash != NULL) {
+        base = slash + 1;
+    }
+    if (base[0] == '\0') {
+        return 0;
+    }
+
     for (size_t i = 0; i < sizeof(k_privileged_tools) / sizeof(k_privileged_tools[0]); i++) {
-        if (strcmp(tool_name, k_privileged_tools[i]) == 0) {
+        if (strcmp(base, k_privileged_tools[i]) == 0) {
             return 1;
         }
     }
@@ -581,12 +674,17 @@ int kira_arg_reject_control_and_traversal(const char *arg, size_t max_len) {
             return -1;
         }
 
+        /* Reject leading tilde home-directory expansion */
+        if (i == 0 && c == '~') {
+            return -1;
+        }
+
         /* Reject ".." traversal sequence */
         if (c == '.' && prev == '.') {
             return -1;
         }
 
-        /* Reject shell metacharacters: `, $, ;, |, &, >, < */
+        /* Reject shell metacharacters: `, $, ;, |, &, >, <, \, (, ) */
         switch (c) {
             case '`':
             case '$':
@@ -595,6 +693,9 @@ int kira_arg_reject_control_and_traversal(const char *arg, size_t max_len) {
             case '&':
             case '>':
             case '<':
+            case '\\':
+            case '(':
+            case ')':
                 return -1;
             default:
                 break;
@@ -650,7 +751,7 @@ int kira_arg_sanitize_w29_selftest(void) {
         return -1;
     }
 
-    /* Traversal ".." */
+    /* Traversal ".." and leading "~" */
     if (kira_arg_reject_control_and_traversal("..", 64) != -1) {
         return -1;
     }
@@ -660,8 +761,11 @@ int kira_arg_sanitize_w29_selftest(void) {
     if (kira_arg_reject_control_and_traversal("safe/../../escape", 64) != -1) {
         return -1;
     }
+    if (kira_arg_reject_control_and_traversal("~/.ssh/id_rsa", 64) != -1) {
+        return -1;
+    }
 
-    /* Shell metacharacters: `, $, ;, |, &, >, < */
+    /* Shell metacharacters: `, $, ;, |, &, >, <, \, (, ) */
     static const char *const k_meta_cases[] = {
         "`id`",
         "$(whoami)",
@@ -669,7 +773,9 @@ int kira_arg_sanitize_w29_selftest(void) {
         "a|b",
         "a&b",
         "a>out",
-        "a<in"
+        "a<in",
+        "a\\b",
+        "(id)"
     };
     for (size_t i = 0; i < sizeof(k_meta_cases) / sizeof(k_meta_cases[0]); i++) {
         if (kira_arg_reject_control_and_traversal(k_meta_cases[i], 64) != -1) {

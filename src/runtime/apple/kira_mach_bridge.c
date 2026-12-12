@@ -1,12 +1,13 @@
 /*
- * KiraOS Apple Runtime — N123 Kira-MachBridge & Wave 47 N203 Kira-MachIPC-XPC
+ * KiraOS Apple Runtime — Mach Port Bridge & Authenticated XPC Transport
  *
  * Implements:
- * - N123: Clean-room Mach port table, bootstrap check-in/lookup, fail-closed
+ * - Clean-room Mach port table, bootstrap check-in/lookup, fail-closed
  *   task_for_pid(), and POSIX signal-to-Mach exception translation.
- * - N203 (Wave 47): Authenticated XPC transport over AF_UNIX SOCK_SEQPACKET +
- *   SCM_RIGHTS with Linux 6.9+ pidfs verification (fstatfs PID_FS_MAGIC),
- *   < 6.9 /proc/<pid>/stat starttime fallback, and strict capability gating.
+ * - Authenticated XPC transport over AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS with
+ *   Linux 6.9+ pidfs verification (fstatfs PID_FS_MAGIC), /proc/self/fdinfo
+ *   PID binding verification, /proc/<pid>/stat starttime fallback, and strict
+ *   capability gating.
  *
  * Constraints: ISO C11, zero static .bss, zero heap allocations, no VLAs,
  * bounded stack usage (< 4096 B per function).
@@ -84,11 +85,32 @@ kira_mach_err_t kira_mach_bootstrap_check_in(kira_mach_table_t *tbl,
     if (find_by_name(tbl, service_name) != NULL) {
         return KIRA_MACH_ERR_EXISTS;
     }
+    if (tbl->active_ports >= KIRA_MACH_MAX_PORTS) {
+        return KIRA_MACH_ERR_FULL;
+    }
+
+    uint32_t candidate = tbl->next_port_name;
+    if (candidate < 0x100u) {
+        candidate = 0x100u;
+    }
+    bool found_name = false;
+    for (uint32_t tries = 0u; tries <= KIRA_MACH_MAX_PORTS; ++tries) {
+        if (find_by_port(tbl, candidate) == NULL) {
+            found_name = true;
+            break;
+        }
+        candidate = (candidate == UINT32_MAX) ? 0x100u : (candidate + 1u);
+    }
+    if (!found_name) {
+        return KIRA_MACH_ERR_FULL;
+    }
+
     for (uint32_t i = 0u; i < KIRA_MACH_MAX_PORTS; ++i) {
         if (!tbl->ports[i].active) {
             kira_mach_port_t *p = &tbl->ports[i];
             memset(p, 0, sizeof(*p));
-            p->port_name = tbl->next_port_name++;
+            p->port_name = candidate;
+            tbl->next_port_name = (candidate == UINT32_MAX) ? 0x100u : (candidate + 1u);
             p->owner_uid = owner_uid;
             p->owner_pid = owner_pid;
             p->rights_mask = KIRA_MACH_RIGHT_RECEIVE | KIRA_MACH_RIGHT_SEND;
@@ -122,6 +144,9 @@ kira_mach_err_t kira_mach_bootstrap_look_up(kira_mach_table_t *tbl,
     if ((p->rights_mask & KIRA_MACH_RIGHT_SEND) == 0u) {
         return KIRA_MACH_ERR_NO_RIGHT;
     }
+    if (p->send_refs == UINT32_MAX) {
+        return KIRA_MACH_ERR_FULL;
+    }
     p->send_refs++;
     *out_port = p->port_name;
     return KIRA_MACH_OK;
@@ -138,7 +163,9 @@ kira_mach_err_t kira_mach_task_for_pid(kira_mach_table_t *tbl,
     }
     /* Fail closed on cross-UID or non-self task_for_pid to protect W^X & Landlock */
     if (caller_uid != target_uid || caller_pid != target_pid) {
-        tbl->denied_tfp++;
+        if (tbl->denied_tfp < UINT32_MAX) {
+            tbl->denied_tfp++;
+        }
         return KIRA_MACH_ERR_EPERM;
     }
     *out_task_port = 0x10u; /* synthetic mach_task_self() port */
@@ -183,7 +210,9 @@ kira_mach_err_t kira_mach_deliver_exception(kira_mach_table_t *tbl,
     if ((p->rights_mask & KIRA_MACH_RIGHT_RECEIVE) == 0u) {
         return KIRA_MACH_ERR_NO_RIGHT;
     }
-    p->exc_count++;
+    if (p->exc_count < UINT32_MAX) {
+        p->exc_count++;
+    }
     return KIRA_MACH_OK;
 }
 
@@ -216,16 +245,16 @@ int kira_mach_bridge_selftest(void) {
 }
 
 /* ============================================================================
- * Wave 47 N203 Kira-MachIPC-XPC
+ * Authenticated XPC Transport (AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS + pidfd)
  * ============================================================================ */
 
-#define KIRA_W47_ANON_INODE_FS_MAGIC 0x09041934u
-#define KIRA_W47_XPC_MAX_PAYLOAD     65536u
-#define KIRA_W47_XPC_CAP_ALL                                                   \
+#define KIRA_ANON_INODE_FS_MAGIC 0x09041934UL
+#define KIRA_XPC_MAX_PAYLOAD     65536u
+#define KIRA_XPC_CAP_ALL                                                       \
     (KIRA_W47_XPC_CAP_IPC | KIRA_W47_XPC_CAP_SHM | KIRA_W47_XPC_CAP_GPU |      \
      KIRA_W47_XPC_CAP_SANDBOX)
 
-static int w47_read_proc_starttime(int32_t pid, uint64_t *out_ticks) {
+static int read_proc_starttime(int32_t pid, uint64_t *out_ticks) {
     if (pid <= 0 || out_ticks == NULL) {
         return -EINVAL;
     }
@@ -243,7 +272,10 @@ static int w47_read_proc_starttime(int32_t pid, uint64_t *out_ticks) {
     }
 
     char buf[512];
-    ssize_t r = read(fd, buf, sizeof(buf) - 1u);
+    ssize_t r;
+    do {
+        r = read(fd, buf, sizeof(buf) - 1u);
+    } while (r < 0 && errno == EINTR);
     int saved_err = errno;
     close(fd);
     if (r <= 0) {
@@ -252,9 +284,10 @@ static int w47_read_proc_starttime(int32_t pid, uint64_t *out_ticks) {
     buf[(size_t)r] = '\0';
 
     /* Verify leading PID matches expected_pid */
+    errno = 0;
     char *endp = NULL;
     long parsed_pid = strtol(buf, &endp, 10);
-    if (endp == buf || parsed_pid != (long)pid) {
+    if (endp == buf || errno == ERANGE || *endp != ' ' || parsed_pid != (long)pid) {
         return -ESRCH;
     }
 
@@ -280,19 +313,86 @@ static int w47_read_proc_starttime(int32_t pid, uint64_t *out_ticks) {
     while (*p == ' ') {
         ++p;
     }
-    if (*p == '\0') {
+    if (*p < '0' || *p > '9') {
         return -EIO;
     }
 
     errno = 0;
     char *st_end = NULL;
     unsigned long long ticks = strtoull(p, &st_end, 10);
-    if (st_end == p || errno == ERANGE) {
+    if (st_end == p || errno == ERANGE ||
+        (*st_end != ' ' && *st_end != '\n' && *st_end != '\0')) {
         return -EIO;
     }
 
     *out_ticks = (uint64_t)ticks;
     return 0;
+}
+
+static int read_pidfd_pid(int pidfd, int32_t *out_pid) {
+    if (pidfd < 0 || out_pid == NULL) {
+        return -EINVAL;
+    }
+    *out_pid = 0;
+
+    char path[64];
+    int n = snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", pidfd);
+    if (n <= 0 || (size_t)n >= sizeof(path)) {
+        return -EINVAL;
+    }
+
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -errno;
+    }
+
+    char buf[512];
+    ssize_t r;
+    do {
+        r = read(fd, buf, sizeof(buf) - 1u);
+    } while (r < 0 && errno == EINTR);
+    int saved_err = errno;
+    close(fd);
+    if (r <= 0) {
+        return (r < 0) ? -saved_err : -EIO;
+    }
+    buf[(size_t)r] = '\0';
+
+    const char *line = buf;
+    while (*line != '\0') {
+        if (strncmp(line, "Pid:", 4u) == 0) {
+            const char *p = line + 4;
+            while (*p == ' ' || *p == '\t') {
+                ++p;
+            }
+            if (*p == '-') {
+                return -ESRCH;
+            }
+            if (*p < '0' || *p > '9') {
+                return -EINVAL;
+            }
+            errno = 0;
+            char *endp = NULL;
+            long parsed = strtol(p, &endp, 10);
+            if (endp == p || errno == ERANGE || parsed <= 0 || parsed > (long)INT32_MAX) {
+                return -EINVAL;
+            }
+            if (*endp != '\n' && *endp != '\r' && *endp != '\0' &&
+                *endp != ' ' && *endp != '\t') {
+                return -EINVAL;
+            }
+            *out_pid = (int32_t)parsed;
+            return 0;
+        }
+        const char *nl = strchr(line, '\n');
+        if (nl == NULL) {
+            break;
+        }
+        line = nl + 1;
+    }
+
+    /* Non-pidfd anon_inodefs descriptors (eventfd, epoll, timerfd) lack a Pid: field */
+    return -EINVAL;
 }
 
 int kira_w47_xpc_verify_pidfd(int pidfd,
@@ -302,8 +402,7 @@ int kira_w47_xpc_verify_pidfd(int pidfd,
         return -EINVAL;
     }
     memset(out, 0, sizeof(*out));
-    out->pidfd = pidfd;
-    out->pid = expected_pid;
+    out->pidfd = -1;
 
     if (pidfd < 0) {
         return -EBADF;
@@ -314,65 +413,87 @@ int kira_w47_xpc_verify_pidfd(int pidfd,
         return -errno;
     }
 
-    uint32_t fs_magic = (uint32_t)stfs.f_type;
-    if (fs_magic == KIRA_W47_PIDFS_MAGIC) {
-        out->verified_pidfs = 1u;
-        /* Opportunistically populate starttime_ticks if /proc is mounted */
-        uint64_t ticks = 0u;
-        if (w47_read_proc_starttime(expected_pid, &ticks) == 0) {
-            out->starttime_ticks = ticks;
-        }
-        return 0;
-    }
-
-    /* Kernel < 6.9 pidfds reside on anon_inodefs; fail closed on other fd types */
-    if (fs_magic != KIRA_W47_ANON_INODE_FS_MAGIC) {
+    unsigned long fs_magic = (unsigned long)stfs.f_type;
+    bool is_pidfs = (fs_magic == (unsigned long)KIRA_W47_PIDFS_MAGIC);
+    bool is_anon_inode = (fs_magic == KIRA_ANON_INODE_FS_MAGIC);
+    if (!is_pidfs && !is_anon_inode) {
         return -EINVAL;
     }
 
-    uint64_t ticks = 0u;
-    int prc = w47_read_proc_starttime(expected_pid, &ticks);
-    if (prc == 0) {
-        out->starttime_ticks = ticks;
-        return 0;
+    int32_t actual_pid = 0;
+    int fdinfo_rc = read_pidfd_pid(pidfd, &actual_pid);
+    if (fdinfo_rc == 0) {
+        if (actual_pid != expected_pid) {
+            return -EPERM;
+        }
+    } else if (fdinfo_rc == -ENOENT || fdinfo_rc == -EACCES ||
+               fdinfo_rc == -EPERM || fdinfo_rc == -ENOTDIR) {
+        /* If /proc is mounted, failure to read fdinfo is an error; otherwise only pidfs suffices */
+        if (access("/proc/self/stat", F_OK) == 0 || !is_pidfs) {
+            return fdinfo_rc;
+        }
+    } else {
+        return fdinfo_rc;
     }
 
-    /* Handle unmounted/restricted /proc gracefully without crashing */
-    if (prc == -ENOENT || prc == -EACCES || prc == -EPERM || prc == -ENOTDIR) {
+    uint64_t ticks = 0u;
+    int prc = read_proc_starttime(expected_pid, &ticks);
+    if (prc == 0) {
+        out->starttime_ticks = ticks;
+    } else if (is_pidfs) {
+        /* Opportunistically omit starttime_ticks if /proc/<pid>/stat is unavailable */
         out->starttime_ticks = 0u;
-        return 0;
+    } else {
+        /* On < 6.9 anon_inodefs, require valid starttime (do not silently ignore missing PID) */
+        return (prc == -ENOENT) ? -ESRCH : prc;
     }
-    return prc;
+
+    out->pidfd = pidfd;
+    out->pid = expected_pid;
+    out->verified_pidfs = is_pidfs ? 1u : 0u;
+    return 0;
 }
 
 int kira_w47_xpc_check_caps(const kira_w47_xpc_peer_t *peer,
                             uint32_t required_caps) {
-    if (peer == NULL || peer->pid <= 0) {
+    if (peer == NULL || peer->pid <= 0 || required_caps == 0u) {
         return -EINVAL;
     }
-    if ((required_caps & ~KIRA_W47_XPC_CAP_ALL) != 0u) {
+    if ((required_caps & ~KIRA_XPC_CAP_ALL) != 0u) {
         return -EINVAL;
     }
-    if ((peer->caps & required_caps) != required_caps) {
+    uint32_t eff_caps = peer->caps & KIRA_XPC_CAP_ALL;
+    if ((eff_caps & required_caps) != required_caps) {
         return -EPERM;
     }
     return 0;
 }
 
-static void w47_close_received_fds(struct msghdr *msg) {
+static void close_received_fds(struct msghdr *msg) {
+    if (msg == NULL || msg->msg_control == NULL || msg->msg_controllen == 0u) {
+        return;
+    }
+    const unsigned char *ctrl_end =
+        (const unsigned char *)msg->msg_control + (size_t)msg->msg_controllen;
     for (struct cmsghdr *cm = CMSG_FIRSTHDR(msg);
          cm != NULL;
          cm = CMSG_NXTHDR(msg, cm)) {
         if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
             if (cm->cmsg_len >= CMSG_LEN(0)) {
-                size_t data_bytes = (size_t)(cm->cmsg_len - CMSG_LEN(0));
-                size_t n = data_bytes / sizeof(int);
                 const unsigned char *src = CMSG_DATA(cm);
-                for (size_t i = 0u; i < n; ++i) {
-                    int fd = -1;
-                    memcpy(&fd, src + i * sizeof(int), sizeof(int));
-                    if (fd >= 0) {
-                        close(fd);
+                size_t data_bytes = (size_t)(cm->cmsg_len - CMSG_LEN(0));
+                if (src <= ctrl_end) {
+                    size_t max_bytes = (size_t)(ctrl_end - src);
+                    if (data_bytes > max_bytes) {
+                        data_bytes = max_bytes;
+                    }
+                    size_t n = data_bytes / sizeof(int);
+                    for (size_t i = 0u; i < n; ++i) {
+                        int fd = -1;
+                        memcpy(&fd, src + i * sizeof(int), sizeof(int));
+                        if (fd >= 0) {
+                            close(fd);
+                        }
                     }
                 }
             }
@@ -388,10 +509,13 @@ int kira_w47_xpc_send_recv_seqpacket(int sock_fd,
                                      uint8_t *out_buf,
                                      size_t out_cap,
                                      size_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
     if (sock_fd < 0) {
         return -EBADF;
     }
-    if (payload == NULL || len == 0u || len > KIRA_W47_XPC_MAX_PAYLOAD) {
+    if (payload == NULL || len == 0u || len > KIRA_XPC_MAX_PAYLOAD) {
         return -EINVAL;
     }
     if (nfds > KIRA_W47_XPC_MAX_FDS || (nfds > 0u && fds == NULL)) {
@@ -413,6 +537,15 @@ int kira_w47_xpc_send_recv_seqpacket(int sock_fd,
     }
     if (stype != SOCK_SEQPACKET) {
         return -EPROTOTYPE;
+    }
+
+    int sdom = 0;
+    socklen_t dlen = (socklen_t)sizeof(sdom);
+    if (getsockopt(sock_fd, SOL_SOCKET, SO_DOMAIN, &sdom, &dlen) < 0) {
+        return -errno;
+    }
+    if (sdom != AF_UNIX) {
+        return -EAFNOSUPPORT;
     }
 
     struct iovec send_iov;
@@ -446,7 +579,10 @@ int kira_w47_xpc_send_recv_seqpacket(int sock_fd,
         memcpy(CMSG_DATA(cm), fds, fd_bytes);
     }
 
-    ssize_t sent = sendmsg(sock_fd, &smsg, MSG_NOSIGNAL);
+    ssize_t sent;
+    do {
+        sent = sendmsg(sock_fd, &smsg, MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
     if (sent < 0) {
         return -errno;
     }
@@ -473,12 +609,15 @@ int kira_w47_xpc_send_recv_seqpacket(int sock_fd,
         rmsg.msg_control = cmsg_recv.buf;
         rmsg.msg_controllen = sizeof(cmsg_recv.buf);
 
-        ssize_t recvd = recvmsg(sock_fd, &rmsg, MSG_CMSG_CLOEXEC);
+        ssize_t recvd;
+        do {
+            recvd = recvmsg(sock_fd, &rmsg, MSG_CMSG_CLOEXEC);
+        } while (recvd < 0 && errno == EINTR);
         if (recvd < 0) {
             return -errno;
         }
-        w47_close_received_fds(&rmsg);
-        if ((rmsg.msg_flags & MSG_TRUNC) != 0) {
+        close_received_fds(&rmsg);
+        if ((rmsg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0) {
             return -EMSGSIZE;
         }
         *out_len = (size_t)recvd;
@@ -611,10 +750,11 @@ int kira_w47_mach_xpc_selftest(void) {
     } else {
         /* Fallback check if pidfd_open is unavailable in host kernel/sandbox */
         peer.pid = self_pid;
-        (void)w47_read_proc_starttime(self_pid, &peer.starttime_ticks);
+        (void)read_proc_starttime(self_pid, &peer.starttime_ticks);
     }
 
-    if (kira_w47_xpc_verify_pidfd(-1, self_pid, &peer) >= 0) {
+    if (kira_w47_xpc_verify_pidfd(-1, self_pid, &peer) >= 0 || peer.pid != 0 ||
+        kira_w47_xpc_verify_pidfd(pfd[0], self_pid, &peer) >= 0 || peer.pid != 0) {
         rc = -13;
         goto cleanup;
     }
@@ -629,6 +769,8 @@ int kira_w47_mach_xpc_selftest(void) {
     }
     if (kira_w47_xpc_check_caps(&peer, KIRA_W47_XPC_CAP_GPU) >= 0 ||
         kira_w47_xpc_check_caps(&peer, KIRA_W47_XPC_CAP_IPC | KIRA_W47_XPC_CAP_SANDBOX) >= 0 ||
+        kira_w47_xpc_check_caps(&peer, 0u) >= 0 ||
+        kira_w47_xpc_check_caps(&peer, (1u << 10)) >= 0 ||
         kira_w47_xpc_check_caps(NULL, KIRA_W47_XPC_CAP_IPC) >= 0) {
         rc = -15;
         goto cleanup;

@@ -1,6 +1,9 @@
 #include "kira_elf_loader.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#define KIRA_ELR_MAX_PHNUM 65535U
 
 static void write_u64_le(uint8_t *dst, uint64_t val) {
     dst[0] = (uint8_t)(val & 0xFFU);
@@ -13,11 +16,32 @@ static void write_u64_le(uint8_t *dst, uint64_t val) {
     dst[7] = (uint8_t)((val >> 56) & 0xFFU);
 }
 
+static uint64_t read_u64_le(const uint8_t *src) {
+    return ((uint64_t)src[0]) |
+           ((uint64_t)src[1] << 8) |
+           ((uint64_t)src[2] << 16) |
+           ((uint64_t)src[3] << 24) |
+           ((uint64_t)src[4] << 32) |
+           ((uint64_t)src[5] << 40) |
+           ((uint64_t)src[6] << 48) |
+           ((uint64_t)src[7] << 56);
+}
+
 static uint64_t splitmix64_next(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
     return z ^ (z >> 31);
+}
+
+static bool fill_os_random(uint8_t *dst, size_t len) {
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (fp == NULL) {
+        return false;
+    }
+    size_t n = fread(dst, 1U, len, fp);
+    (void)fclose(fp);
+    return n == len;
 }
 
 uint32_t kira_elr_prot_from_pflags(uint32_t p_flags) {
@@ -49,7 +73,7 @@ int kira_elr_plan_segments(const kira_elr_phdr_t *phdrs,
     if (phnum == 0U) {
         return KIRA_ELR_ERR_NO_LOAD;
     }
-    if (phnum > (SIZE_MAX / sizeof(kira_elr_phdr_t))) {
+    if (phnum > KIRA_ELR_MAX_PHNUM || phnum > (SIZE_MAX / sizeof(kira_elr_phdr_t))) {
         return KIRA_ELR_ERR_ARGS;
     }
     if ((pie_base & KIRA_ELR_PAGE_MASK) != 0ULL) {
@@ -244,9 +268,9 @@ int kira_elr_apply_segments(const kira_elr_plan_t *plan,
 
         if (seg->copy_bytes > 0ULL) {
             size_t dst_off = (size_t)(seg->vaddr - mem_base_vaddr);
-            memcpy(mem_buf + dst_off,
-                   elf_buf + (size_t)seg->raw_file_offset,
-                   (size_t)seg->copy_bytes);
+            memmove(mem_buf + dst_off,
+                    elf_buf + (size_t)seg->raw_file_offset,
+                    (size_t)seg->copy_bytes);
         }
 
         if (seg->bss_zero_len > 0ULL) {
@@ -360,9 +384,17 @@ int kira_elr_build_stack(uint8_t *stack_buf,
         cursor = aligned_cursor - (uint64_t)KIRA_ELR_RANDOM_SIZE;
         auto_random_vaddr = cursor;
 
-        uint64_t rng = stack_top_vaddr ^ ((uint64_t)argc << 32) ^ (uint64_t)envc ^ 0x4B4952414F533239ULL;
-        uint64_t r0 = splitmix64_next(&rng);
-        uint64_t r1 = splitmix64_next(&rng);
+        uint64_t r0 = 0ULL;
+        uint64_t r1 = 0ULL;
+        uint8_t rand_bytes[KIRA_ELR_RANDOM_SIZE];
+        if (fill_os_random(rand_bytes, sizeof(rand_bytes))) {
+            r0 = read_u64_le(rand_bytes);
+            r1 = read_u64_le(rand_bytes + 8U);
+        } else {
+            uint64_t rng = stack_top_vaddr ^ ((uint64_t)argc << 32) ^ (uint64_t)envc ^ 0x4B4952414F533239ULL;
+            r0 = splitmix64_next(&rng);
+            r1 = splitmix64_next(&rng);
+        }
         if (r0 == 0ULL) {
             r0 = 0x5A5A5A5A5A5A5A5AULL;
         }

@@ -43,7 +43,7 @@ static void reg_set_error(kira_reg_error_t *err, int code, size_t line, size_t c
 }
 
 static char *reg_strndup(const char *s, size_t n) {
-    if (!s && n > 0) {
+    if ((!s && n > 0) || n == SIZE_MAX) {
         return NULL;
     }
     char *copy = (char *)malloc(n + 1);
@@ -138,10 +138,10 @@ static void reg_buf_free(reg_buf_t *b) {
 }
 
 static int reg_buf_reserve(reg_buf_t *b, size_t extra) {
-    if (extra > SIZE_MAX - b->len - 1) {
+    if (b->len >= SIZE_MAX || extra > SIZE_MAX - 1U - b->len) {
         return KIRA_REG_ERR_OVERFLOW;
     }
-    size_t needed = b->len + extra + 1;
+    size_t needed = b->len + extra + 1U;
     if (needed <= b->cap) {
         return KIRA_REG_OK;
     }
@@ -274,10 +274,10 @@ static kira_reg_section_t *reg_get_or_create_section(kira_reg_t *reg, const char
     }
 
     if (reg->section_count == reg->section_cap) {
-        size_t new_cap = reg->section_cap ? reg->section_cap * 2 : 8;
-        if (new_cap < reg->section_cap) {
+        if (reg->section_cap > (SIZE_MAX / sizeof(kira_reg_section_t)) / 2U) {
             return NULL;
         }
+        size_t new_cap = reg->section_cap ? reg->section_cap * 2U : 8U;
         kira_reg_section_t *next = (kira_reg_section_t *)realloc(
             reg->sections, new_cap * sizeof(kira_reg_section_t));
         if (!next) {
@@ -321,10 +321,10 @@ static kira_reg_value_t *reg_get_or_create_value(kira_reg_section_t *sec, const 
     }
 
     if (sec->value_count == sec->value_cap) {
-        size_t new_cap = sec->value_cap ? sec->value_cap * 2 : 8;
-        if (new_cap < sec->value_cap) {
+        if (sec->value_cap > (SIZE_MAX / sizeof(kira_reg_value_t)) / 2U) {
             return NULL;
         }
+        size_t new_cap = sec->value_cap ? sec->value_cap * 2U : 8U;
         kira_reg_value_t *next = (kira_reg_value_t *)realloc(
             sec->values, new_cap * sizeof(kira_reg_value_t));
         if (!next) {
@@ -442,11 +442,17 @@ static int reg_parse_quoted_string(const char *s, size_t len, size_t *pos,
                 case 'v':  decoded = '\v'; break;
                 case 'x': {
                     /* Optional hex escape \xHH */
-                    if (*pos + 2 < len &&
+                    if (len - *pos > 2U &&
                         reg_hex_val(s[*pos + 1]) >= 0 &&
                         reg_hex_val(s[*pos + 2]) >= 0) {
                         int hi = reg_hex_val(s[*pos + 1]);
                         int lo = reg_hex_val(s[*pos + 2]);
+                        if (hi == 0 && lo == 0) {
+                            reg_buf_free(&buf);
+                            reg_set_error(err, KIRA_REG_ERR_SYNTAX, line, *pos + 1,
+                                          "embedded NUL escape in quoted string");
+                            return KIRA_REG_ERR_SYNTAX;
+                        }
                         decoded = (char)((hi << 4) | lo);
                         *pos += 2;
                     } else {
@@ -537,6 +543,12 @@ int kira_reg_parse(kira_reg_t *reg, const char *input, size_t len, kira_reg_erro
     kira_reg_free(reg);
     kira_reg_init(reg);
 
+    /* Reject embedded NUL bytes to prevent C-string truncation/smuggling */
+    if (len > 0 && memchr(input, '\0', len) != NULL) {
+        reg_set_error(err, KIRA_REG_ERR_SYNTAX, 0, 0, "embedded NUL byte in registry input");
+        return KIRA_REG_ERR_SYNTAX;
+    }
+
     size_t offset = 0;
     /* Strip UTF-8 BOM if present */
     if (len >= 3 &&
@@ -604,7 +616,9 @@ int kira_reg_parse(kira_reg_t *reg, const char *input, size_t len, kira_reg_erro
 
         /* Section header: [Section\\Key] or [-Section\\Key] with optional Wine timestamp */
         if (line[0] == '[') {
-            const char *close = (const char *)memchr(line + 1, ']', l_len - 1);
+            const char *close = (l_len > 1U)
+                                    ? (const char *)memchr(line + 1, ']', l_len - 1U)
+                                    : NULL;
             if (!close) {
                 reg_set_error(err, KIRA_REG_ERR_SYNTAX, line_no, pos + 1,
                               "unterminated section header (missing ']')");
@@ -645,16 +659,17 @@ int kira_reg_parse(kira_reg_t *reg, const char *input, size_t len, kira_reg_erro
                     kira_reg_free(reg);
                     return KIRA_REG_ERR_SYNTAX;
                 }
+                uint64_t limit = neg ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)INT64_MAX;
                 uint64_t acc = 0;
                 while (after_pos < l_len && isdigit((unsigned char)line[after_pos])) {
-                    unsigned digit = (unsigned)(line[after_pos] - '0');
-                    if (acc > (uint64_t)INT64_MAX / 10) {
+                    uint64_t digit = (uint64_t)(line[after_pos] - '0');
+                    if (acc > (limit - digit) / 10ULL) {
                         reg_set_error(err, KIRA_REG_ERR_OVERFLOW, line_no, pos + ts_start + 1,
                                       "section timestamp overflow");
                         kira_reg_free(reg);
                         return KIRA_REG_ERR_OVERFLOW;
                     }
-                    acc = acc * 10 + digit;
+                    acc = acc * 10ULL + digit;
                     after_pos++;
                 }
                 reg_skip_ws(line, l_len, &after_pos);
@@ -665,7 +680,15 @@ int kira_reg_parse(kira_reg_t *reg, const char *input, size_t len, kira_reg_erro
                     return KIRA_REG_ERR_SYNTAX;
                 }
                 has_ts = true;
-                ts = neg ? -(int64_t)acc : (int64_t)acc;
+                if (neg) {
+                    if (acc == (uint64_t)INT64_MAX + 1ULL) {
+                        ts = INT64_MIN;
+                    } else {
+                        ts = -(int64_t)acc;
+                    }
+                } else {
+                    ts = (int64_t)acc;
+                }
             }
 
             char *unescaped_path = reg_unescape_section_path(sec_start, sec_raw_len);
@@ -911,7 +934,7 @@ int kira_reg_parse_file(kira_reg_t *reg, const char *path, kira_reg_error_t *err
 
     int fd;
     do {
-        fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
         if (errno == ELOOP) {
@@ -1204,7 +1227,7 @@ int kira_reg_serialize(const kira_reg_t *reg, char **out_buf, size_t *out_len) {
         const kira_reg_section_t *sec = &reg->sections[i];
         rc = reg_buf_push_str(&b, "\n[");
         if (rc != KIRA_REG_OK) goto fail;
-        rc = reg_buf_push_escaped_section(&b, sec->path);
+        rc = reg_buf_push_escaped_section(&b, sec->path ? sec->path : "");
         if (rc != KIRA_REG_OK) goto fail;
         rc = reg_buf_push_char(&b, ']');
         if (rc != KIRA_REG_OK) goto fail;
@@ -1212,17 +1235,19 @@ int kira_reg_serialize(const kira_reg_t *reg, char **out_buf, size_t *out_len) {
         if (sec->has_timestamp) {
             char ts_buf[32];
             int n = snprintf(ts_buf, sizeof(ts_buf), " %lld", (long long)sec->timestamp);
-            if (n > 0) {
-                rc = reg_buf_push_mem(&b, ts_buf, (size_t)n);
-                if (rc != KIRA_REG_OK) goto fail;
+            if (n < 0 || (size_t)n >= sizeof(ts_buf)) {
+                rc = KIRA_REG_ERR_OVERFLOW;
+                goto fail;
             }
+            rc = reg_buf_push_mem(&b, ts_buf, (size_t)n);
+            if (rc != KIRA_REG_OK) goto fail;
         }
         rc = reg_buf_push_char(&b, '\n');
         if (rc != KIRA_REG_OK) goto fail;
 
         for (size_t j = 0; j < sec->value_count; j++) {
             const kira_reg_value_t *v = &sec->values[j];
-            if (v->name[0] == '\0') {
+            if (!v->name || v->name[0] == '\0') {
                 rc = reg_buf_push_char(&b, '@');
             } else {
                 rc = reg_buf_push_quoted(&b, v->name);
@@ -1238,6 +1263,10 @@ int kira_reg_serialize(const kira_reg_t *reg, char **out_buf, size_t *out_len) {
                 char dw_buf[24];
                 int n = snprintf(dw_buf, sizeof(dw_buf), "dword:%08x",
                                  (unsigned int)v->dword_val);
+                if (n < 0 || (size_t)n >= sizeof(dw_buf)) {
+                    rc = KIRA_REG_ERR_OVERFLOW;
+                    goto fail;
+                }
                 rc = reg_buf_push_mem(&b, dw_buf, (size_t)n);
             } else {
                 rc = reg_buf_push_str(&b, v->str_val ? v->str_val : "");
@@ -1321,7 +1350,11 @@ int kira_reg_write_file(const kira_reg_t *reg, const char *path) {
     }
 
     size_t path_len = strlen(path);
-    size_t tmp_cap = path_len + 64;
+    if (path_len > SIZE_MAX - 64U) {
+        free(buf);
+        return KIRA_REG_ERR_OVERFLOW;
+    }
+    size_t tmp_cap = path_len + 64U;
     char *tmp_path = (char *)malloc(tmp_cap);
     if (!tmp_path) {
         free(buf);

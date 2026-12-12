@@ -55,11 +55,35 @@ static bool has_control_chars(const char *str) {
     return false;
 }
 
+static bool has_dotdot_segment(const char *path) {
+    if (!path) {
+        return true;
+    }
+    size_t len = strlen(path);
+    for (size_t i = 0; i < len; ++i) {
+        if (path[i] == '.' && i + 1 < len && path[i + 1] == '.') {
+            bool prev_slash = (i == 0 || path[i - 1] == '/' || path[i - 1] == '\\');
+            bool next_slash = (i + 2 == len || path[i + 2] == '/' || path[i + 2] == '\\');
+            if (prev_slash && next_slash) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool is_safe_entry_name(const char *name, size_t len) {
     if (!name || len == 0 || len > ZIP_MAX_ENTRY_NAME) {
         return false;
     }
     if (name[0] == '/' || name[0] == '\\') {
+        return false;
+    }
+    /* Reject Windows drive-letter prefixed paths (e.g. C:foo or C:/foo) */
+    if (len >= 2 &&
+        (((unsigned char)name[0] >= 'A' && (unsigned char)name[0] <= 'Z') ||
+         ((unsigned char)name[0] >= 'a' && (unsigned char)name[0] <= 'z')) &&
+        name[1] == ':') {
         return false;
     }
     for (size_t i = 0; i < len; ++i) {
@@ -210,6 +234,9 @@ static int record_apk_entry(kira_apk_info_t *info,
 
 static bool find_eocd(FILE *fp,
                       uint64_t file_size,
+                      uint16_t *out_disk_num,
+                      uint16_t *out_cd_disk,
+                      uint16_t *out_entries_disk,
                       uint32_t *out_cd_offset,
                       uint32_t *out_cd_size,
                       uint16_t *out_cd_entries,
@@ -240,10 +267,13 @@ static bool find_eocd(FILE *fp,
                 uint64_t eocd_off = start_off + (uint64_t)pos;
                 uint64_t tail = (uint64_t)ZIP_EOCD_FIXED_LEN + (uint64_t)comment_len;
                 if (eocd_off <= file_size && file_size - eocd_off == tail) {
-                    *out_cd_entries  = read_u16_le(buf + pos + 10);
-                    *out_cd_size     = read_u32_le(buf + pos + 12);
-                    *out_cd_offset   = read_u32_le(buf + pos + 16);
-                    *out_eocd_offset = eocd_off;
+                    *out_disk_num     = read_u16_le(buf + pos + 4);
+                    *out_cd_disk      = read_u16_le(buf + pos + 6);
+                    *out_entries_disk = read_u16_le(buf + pos + 8);
+                    *out_cd_entries   = read_u16_le(buf + pos + 10);
+                    *out_cd_size      = read_u32_le(buf + pos + 12);
+                    *out_cd_offset    = read_u32_le(buf + pos + 16);
+                    *out_eocd_offset  = eocd_off;
                     found = true;
                     break;
                 }
@@ -261,10 +291,19 @@ static bool find_eocd(FILE *fp,
 static int scan_central_directory(FILE *fp,
                                   uint64_t file_size,
                                   uint64_t eocd_offset,
+                                  uint16_t disk_num,
+                                  uint16_t cd_disk,
+                                  uint16_t entries_disk,
                                   uint32_t cd_offset,
                                   uint32_t cd_size,
                                   uint16_t cd_entries,
                                   kira_apk_info_t *info) {
+    /* Reject multi-disk archives and unsupported ZIP64 sentinel values */
+    if (disk_num != 0u || cd_disk != 0u || entries_disk != cd_entries ||
+        cd_entries == 0xFFFFu || cd_size == 0xFFFFFFFFu || cd_offset == 0xFFFFFFFFu) {
+        return KIRA_APK_ERR_FORMAT;
+    }
+
     /* Overflow-safe check that Central Directory lies completely before EOCD */
     if (eocd_offset > file_size ||
         (uint64_t)cd_offset > eocd_offset ||
@@ -273,6 +312,10 @@ static int scan_central_directory(FILE *fp,
     }
     if (cd_entries == 0 && cd_size != 0) {
         return KIRA_APK_ERR_FORMAT;
+    }
+    uint64_t cd_off64 = (uint64_t)cd_offset;
+    if (cd_off64 > (uint64_t)LONG_MAX) {
+        return KIRA_APK_ERR_OVERFLOW;
     }
     if (fseek(fp, (long)cd_offset, SEEK_SET) != 0) {
         return KIRA_APK_ERR_IO;
@@ -294,12 +337,22 @@ static int scan_central_directory(FILE *fp,
             return KIRA_APK_ERR_FORMAT;
         }
 
+        uint16_t ver_made_by = read_u16_le(hdr + 4);
         uint32_t comp_size   = read_u32_le(hdr + 20);
         uint32_t uncomp_size = read_u32_le(hdr + 24);
         uint16_t name_len    = read_u16_le(hdr + 28);
         uint16_t extra_len   = read_u16_le(hdr + 30);
         uint16_t comment_len = read_u16_le(hdr + 32);
+        uint32_t ext_attr    = read_u32_le(hdr + 38);
         uint32_t lfh_offset  = read_u32_le(hdr + 42);
+
+        /* Reject Unix symlinks and special device entries (symlink Zip-Slip) */
+        if ((ver_made_by >> 8) == 3u) {
+            uint32_t unix_type = (ext_attr >> 16) & 0170000u;
+            if (unix_type != 0u && unix_type != 0100000u && unix_type != 0040000u) {
+                return KIRA_APK_ERR_FORMAT;
+            }
+        }
 
         uint64_t entry_total = (uint64_t)ZIP_CDFH_FIXED_LEN +
                                (uint64_t)name_len +
@@ -311,6 +364,10 @@ static int scan_central_directory(FILE *fp,
         if ((uint64_t)lfh_offset >= (uint64_t)cd_offset ||
             (uint64_t)cd_offset - (uint64_t)lfh_offset < ZIP_LFH_FIXED_LEN) {
             return KIRA_APK_ERR_FORMAT;
+        }
+        uint64_t lfh_off64 = (uint64_t)lfh_offset;
+        if (lfh_off64 > (uint64_t)LONG_MAX) {
+            return KIRA_APK_ERR_OVERFLOW;
         }
         if (name_len == 0 || name_len > ZIP_MAX_ENTRY_NAME) {
             return KIRA_APK_ERR_FORMAT;
@@ -389,6 +446,11 @@ static int scan_local_headers(FILE *fp, uint64_t file_size, kira_apk_info_t *inf
         uint16_t name_len    = read_u16_le(hdr + 26);
         uint16_t extra_len   = read_u16_le(hdr + 28);
 
+        /* Reject streaming data descriptors when no Central Directory is present */
+        if ((flags & 0x0008u) != 0 && comp_size == 0) {
+            return KIRA_APK_ERR_FORMAT;
+        }
+
         uint64_t step = (uint64_t)ZIP_LFH_FIXED_LEN +
                         (uint64_t)name_len +
                         (uint64_t)extra_len +
@@ -410,11 +472,6 @@ static int scan_local_headers(FILE *fp, uint64_t file_size, kira_apk_info_t *inf
         int rc = record_apk_entry(info, name_buf, (size_t)name_len, comp_size, uncomp_size);
         if (rc != KIRA_APK_OK) {
             return rc;
-        }
-
-        /* Cannot safely advance past unknown-length streaming data descriptor without CD */
-        if ((flags & 0x0008u) != 0 && comp_size == 0) {
-            break;
         }
 
         uint64_t skip = (uint64_t)extra_len + (uint64_t)comp_size;
@@ -472,14 +529,19 @@ int kira_apk_inspect(const char *apk_path, kira_apk_info_t *out_info) {
 
     out_info->file_size = (uint64_t)st.st_size;
 
+    uint16_t disk_num = 0;
+    uint16_t cd_disk = 0;
+    uint16_t entries_disk = 0;
     uint32_t cd_offset = 0;
     uint32_t cd_size = 0;
     uint16_t cd_entries = 0;
     uint64_t eocd_offset = 0;
     int rc;
 
-    if (find_eocd(fp, out_info->file_size, &cd_offset, &cd_size, &cd_entries, &eocd_offset)) {
+    if (find_eocd(fp, out_info->file_size, &disk_num, &cd_disk, &entries_disk,
+                  &cd_offset, &cd_size, &cd_entries, &eocd_offset)) {
         rc = scan_central_directory(fp, out_info->file_size, eocd_offset,
+                                    disk_num, cd_disk, entries_disk,
                                     cd_offset, cd_size, cd_entries, out_info);
     } else {
         rc = scan_local_headers(fp, out_info->file_size, out_info);
@@ -537,8 +599,9 @@ int kira_waydroid_install_cmd(const char *apk_path, char *out_buf, size_t out_ca
         return KIRA_APK_ERR_ARGS;
     }
 
-    /* Reject control characters in file path */
-    if (has_control_chars(apk_path)) {
+    /* Reject control characters, CLI option prefix, and parent traversal */
+    if (has_control_chars(apk_path) || apk_path[0] == '-' || has_dotdot_segment(apk_path)) {
+        out_buf[0] = '\0';
         return KIRA_APK_ERR_ARGS;
     }
 
@@ -546,6 +609,7 @@ int kira_waydroid_install_cmd(const char *apk_path, char *out_buf, size_t out_ca
     size_t pos = 0;
     size_t plen = strlen(prefix);
     if (plen >= out_cap) {
+        out_buf[0] = '\0';
         return KIRA_APK_ERR_OVERFLOW;
     }
     memcpy(out_buf, prefix, plen);
@@ -554,20 +618,23 @@ int kira_waydroid_install_cmd(const char *apk_path, char *out_buf, size_t out_ca
     for (const char *p = apk_path; *p != '\0'; ++p) {
         if (*p == '\'') {
             /* POSIX single-quote escape: '\'' */
-            if (pos + 4 >= out_cap) {
+            if (out_cap - pos <= 4) {
+                out_buf[0] = '\0';
                 return KIRA_APK_ERR_OVERFLOW;
             }
             memcpy(out_buf + pos, "'\\''", 4);
             pos += 4;
         } else {
-            if (pos + 1 >= out_cap) {
+            if (out_cap - pos <= 1) {
+                out_buf[0] = '\0';
                 return KIRA_APK_ERR_OVERFLOW;
             }
             out_buf[pos++] = *p;
         }
     }
 
-    if (pos + 2 > out_cap) {
+    if (out_cap - pos < 2) {
+        out_buf[0] = '\0';
         return KIRA_APK_ERR_OVERFLOW;
     }
     out_buf[pos++] = '\'';

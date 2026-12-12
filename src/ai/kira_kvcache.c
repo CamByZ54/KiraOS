@@ -653,23 +653,37 @@ kira_kvc_ctx_t *kira_kvc_create(const kira_kvc_config_t *cfg) {
     ctx->hash_bucket_mask = ctx->hash_bucket_count - 1U;
 
     ctx->blocks = (kira_kvc_block_t *)calloc(cfg->num_blocks, sizeof(kira_kvc_block_t));
+    if (!ctx->blocks) {
+        kira_kvc_destroy(ctx);
+        return NULL;
+    }
     ctx->token_arena = (int32_t *)calloc(total_token_slots, sizeof(int32_t));
+    if (!ctx->token_arena) {
+        kira_kvc_destroy(ctx);
+        return NULL;
+    }
     ctx->scratch_tokens = (int32_t *)calloc(cfg->block_size_tokens, sizeof(int32_t));
+    if (!ctx->scratch_tokens) {
+        kira_kvc_destroy(ctx);
+        return NULL;
+    }
     ctx->hash_buckets = (uint32_t *)malloc(hash_bucket_bytes);
+    if (!ctx->hash_buckets) {
+        kira_kvc_destroy(ctx);
+        return NULL;
+    }
     ctx->seqs = (kira_kvc_seq_t *)calloc(max_seqs, sizeof(kira_kvc_seq_t));
+    if (!ctx->seqs) {
+        kira_kvc_destroy(ctx);
+        return NULL;
+    }
 
     if (cfg->allocate_backing_memory) {
         ctx->kv_arena = (uint8_t *)calloc(1U, total_kv_bytes);
-    }
-
-    if (!ctx->blocks ||
-        !ctx->token_arena ||
-        !ctx->scratch_tokens ||
-        !ctx->hash_buckets ||
-        !ctx->seqs ||
-        (cfg->allocate_backing_memory && !ctx->kv_arena)) {
-        kira_kvc_destroy(ctx);
-        return NULL;
+        if (!ctx->kv_arena) {
+            kira_kvc_destroy(ctx);
+            return NULL;
+        }
     }
 
     for (uint32_t i = 0U; i < ctx->hash_bucket_count; ++i) {
@@ -757,6 +771,12 @@ int kira_kvc_seq_fork(kira_kvc_ctx_t *ctx,
         return KIRA_KVC_ERR_NOT_FOUND;
     }
 
+    for (uint32_t i = 0U; i < src->num_blocks; ++i) {
+        if (ctx->blocks[src->blocks[i]].refcount == UINT32_MAX) {
+            return KIRA_KVC_ERR_LIMIT;
+        }
+    }
+
     uint32_t dst_id = 0U;
     int rc = kira_kvc_seq_create(ctx, &dst_id);
     if (rc != KIRA_KVC_OK) {
@@ -821,7 +841,7 @@ static bool kvc_can_satisfy_append(const kira_kvc_ctx_t *ctx,
 
             if (ctx->enable_prefix_cache) {
                 uint32_t hit = kvc_hash_lookup(ctx, h, parent_hash, ctx->scratch_tokens);
-                if (hit != KIRA_KVC_INVALID_ID) {
+                if (hit != KIRA_KVC_INVALID_ID && ctx->blocks[hit].refcount < UINT32_MAX) {
                     /* Hit replaces tail_id; only consumes a free block if hit is warm LRU
                      * and tail_id is shared (so releasing tail_id doesn't return a block). */
                     if (ctx->blocks[hit].refcount == 0U && tail_blk->refcount > 1U) {
@@ -857,7 +877,7 @@ full_blocks:
         uint64_t h = kira_kvc_fnv1a_prefix_hash(parent_hash, token_ids + pos, B);
         if (ctx->enable_prefix_cache) {
             uint32_t hit = kvc_hash_lookup(ctx, h, parent_hash, token_ids + pos);
-            if (hit != KIRA_KVC_INVALID_ID) {
+            if (hit != KIRA_KVC_INVALID_ID && ctx->blocks[hit].refcount < UINT32_MAX) {
                 if (ctx->blocks[hit].refcount == 0U) {
                     needed_free++;
                     if (needed_free > avail_free) {
@@ -957,7 +977,7 @@ int kira_kvc_seq_append_tokens(kira_kvc_ctx_t *ctx,
             if (ctx->enable_prefix_cache) {
                 ctx->prefix_lookups++;
                 uint32_t hit = kvc_hash_lookup(ctx, h, parent_hash, ctx->scratch_tokens);
-                if (hit != KIRA_KVC_INVALID_ID) {
+                if (hit != KIRA_KVC_INVALID_ID && ctx->blocks[hit].refcount < UINT32_MAX) {
                     ctx->prefix_hits++;
                     kvc_acquire_block(ctx, hit);
                     kvc_release_block(ctx, tail_id);
@@ -1017,7 +1037,7 @@ int kira_kvc_seq_append_tokens(kira_kvc_ctx_t *ctx,
         if (ctx->enable_prefix_cache) {
             ctx->prefix_lookups++;
             uint32_t hit = kvc_hash_lookup(ctx, h, parent_hash, chunk);
-            if (hit != KIRA_KVC_INVALID_ID) {
+            if (hit != KIRA_KVC_INVALID_ID && ctx->blocks[hit].refcount < UINT32_MAX) {
                 ctx->prefix_hits++;
                 kvc_acquire_block(ctx, hit);
                 phys_id = hit;
@@ -1817,10 +1837,10 @@ int kira_kvc_evict_tool_span(kira_kv_span_table_t *tbl,
             continue;
         }
         if (other->start_pos > evicted_start) {
-            if (other->start_pos >= freed) {
+            if ((other->start_pos - evicted_start) >= freed) {
                 other->start_pos -= freed;
             } else {
-                other->start_pos = 0u;
+                other->start_pos = evicted_start;
             }
         }
     }

@@ -51,7 +51,8 @@ static bool valid_exec_name(const char *name) {
         return false;
     }
     for (const char *p = name; *p != '\0'; p++) {
-        if (*p == '/' || *p == '\\') {
+        unsigned char c = (unsigned char)*p;
+        if (c == '/' || c == '\\' || c < 0x20u || c == 0x7Fu) {
             return false;
         }
     }
@@ -79,6 +80,9 @@ static bool fd_has_quarantine_xattr(int fd) {
 }
 
 static int read_fd_all(int fd, size_t expected_size, uint8_t **buf_out) {
+    if (expected_size == 0u || buf_out == NULL) {
+        return KIRA_BUNDLE_ERR_INVAL;
+    }
     uint8_t *buf = (uint8_t *)malloc(expected_size);
     if (buf == NULL) {
         return KIRA_BUNDLE_ERR_OVERFLOW;
@@ -97,6 +101,21 @@ static int read_fd_all(int fd, size_t expected_size, uint8_t **buf_out) {
     if (got != expected_size) {
         free(buf);
         return KIRA_BUNDLE_ERR_FORMAT;
+    }
+    /* Detect TOCTOU file growth past the bounded stat size */
+    for (;;) {
+        uint8_t extra = 0;
+        ssize_t tail = read(fd, &extra, 1u);
+        if (tail < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            return KIRA_BUNDLE_ERR_INVAL;
+        }
+        if (tail > 0) {
+            free(buf);
+            return KIRA_BUNDLE_ERR_OVERFLOW;
+        }
+        break;
     }
     *buf_out = buf;
     return KIRA_BUNDLE_OK;
@@ -139,6 +158,21 @@ static bool validate_code_resources_fd(int cr_fd) {
     if (got != sz) {
         free(text);
         return false;
+    }
+    /* Reject TOCTOU file growth past the bounded stat size */
+    for (;;) {
+        uint8_t extra = 0;
+        ssize_t tail = read(cr_fd, &extra, 1u);
+        if (tail < 0) {
+            if (errno == EINTR) continue;
+            free(text);
+            return false;
+        }
+        if (tail > 0) {
+            free(text);
+            return false;
+        }
+        break;
     }
     text[sz] = '\0';
 
@@ -270,15 +304,27 @@ int kira_mac_bundle_verify(const char *bundle_path, bool force_quarantine,
 
     /* Check confined Contents/_CodeSignature/CodeResources */
     int cs_dir = openat(contents_fd, "_CodeSignature", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (cs_dir >= 0) {
+    if (cs_dir < 0) {
+        if (errno == ELOOP) {
+            rc = KIRA_BUNDLE_ERR_SYMLINK;
+            goto cleanup;
+        }
+    } else {
         int cr_fd = openat(cs_dir, "CodeResources", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (cr_fd >= 0) {
+        if (cr_fd < 0) {
+            int cr_err = errno;
+            close(cs_dir);
+            if (cr_err == ELOOP) {
+                rc = KIRA_BUNDLE_ERR_SYMLINK;
+                goto cleanup;
+            }
+        } else {
             if (validate_code_resources_fd(cr_fd)) {
                 out->has_code_signature = true;
             }
             close(cr_fd);
+            close(cs_dir);
         }
-        close(cs_dir);
     }
 
     out->is_quarantined = force_quarantine ||
@@ -288,6 +334,10 @@ int kira_mac_bundle_verify(const char *bundle_path, bool force_quarantine,
     rc = KIRA_BUNDLE_OK;
 
 cleanup:
+    if (rc != KIRA_BUNDLE_OK) {
+        memset(out, 0, sizeof(*out));
+        out->gk_decision = KIRA_GK_DENY;
+    }
     free(plist_buf);
     if (exec_fd >= 0) close(exec_fd);
     if (macos_fd >= 0) close(macos_fd);
@@ -301,6 +351,14 @@ cleanup:
 
 static bool range_in_bounds(uint64_t off, uint64_t len, uint64_t limit) {
     return (off <= limit) && (len <= limit - off);
+}
+
+static bool ranges_overlap(uint64_t a_off, uint64_t a_len,
+                           uint64_t b_off, uint64_t b_len) {
+    if (a_len == 0u || b_len == 0u) {
+        return false;
+    }
+    return (a_off < b_off + b_len) && (b_off < a_off + a_len);
 }
 
 int kira_dmg_parse_koly(const uint8_t trailer[KIRA_DMG_KOLY_SIZE],
@@ -341,10 +399,17 @@ int kira_dmg_parse_koly(const uint8_t trailer[KIRA_DMG_KOLY_SIZE],
     k.sector_count             = be64(trailer + 492);
 
     uint64_t trailer_off = file_size - KIRA_DMG_KOLY_SIZE;
-    if (!range_in_bounds(k.data_fork_offset, k.data_fork_length, trailer_off) ||
+    if (k.running_data_fork_offset > trailer_off ||
+        !range_in_bounds(k.data_fork_offset, k.data_fork_length, trailer_off) ||
         !range_in_bounds(k.rsrc_fork_offset, k.rsrc_fork_length, trailer_off) ||
-        !range_in_bounds(k.xml_offset, k.xml_length, trailer_off)) {
+        !range_in_bounds(k.xml_offset, k.xml_length, trailer_off) ||
+        k.xml_length > KIRA_PLIST_MAX_BYTES) {
         return KIRA_BUNDLE_ERR_OVERFLOW;
+    }
+    if (ranges_overlap(k.data_fork_offset, k.data_fork_length, k.xml_offset, k.xml_length) ||
+        ranges_overlap(k.data_fork_offset, k.data_fork_length, k.rsrc_fork_offset, k.rsrc_fork_length) ||
+        ranges_overlap(k.rsrc_fork_offset, k.rsrc_fork_length, k.xml_offset, k.xml_length)) {
+        return KIRA_BUNDLE_ERR_FORMAT;
     }
     if (k.sector_count == 0u || k.sector_count > (UINT64_MAX / 512u)) {
         return KIRA_BUNDLE_ERR_OVERFLOW;
@@ -489,7 +554,11 @@ int kira_mac_bundle_selftest(void) {
         goto st_cleanup;
     }
 
-    snprintf(app_path, sizeof(app_path), "%s/Test.app", tmpdir);
+    int n_path = snprintf(app_path, sizeof(app_path), "%s/Test.app", tmpdir);
+    if (n_path < 0 || (size_t)n_path >= sizeof(app_path)) {
+        st_rc = -10;
+        goto st_cleanup;
+    }
 
     /* 5a. Dummy non-plist CodeResources -> has_code_signature == false & DENY when quarantined */
     if (kira_mac_bundle_verify(app_path, true, &info) != KIRA_BUNDLE_OK ||

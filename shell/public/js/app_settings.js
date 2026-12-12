@@ -1,5 +1,5 @@
 /**
- * KiraSettings — macOS/iOS + Aluminium-OS Translucent System Settings
+ * KiraSettings — System Settings Application
  * Target: kira-shell (KiraOS v0.1.0-alpha)
  * Pure ES Module: export function createSettingsApp(api)
  */
@@ -8,7 +8,9 @@ const STYLE_ID = 'kira-settings-app-styles';
 const RELEASE_LABEL = 'KiraOS v0.1.0-alpha';
 
 const STORAGE_KEYS = Object.freeze({
-  theme: 'kira.settings.theme',
+  themeMode: 'kira.theme.mode',
+  themeAccent: 'kira.theme.accent',
+  fastGraphics: 'kira.theme.fastGraphics',
   glassBlur: 'kira.settings.glassBlur',
   glassOpaque: 'kira.settings.glassOpaque',
   glassGuard: 'kira.settings.glassGuard',
@@ -24,6 +26,8 @@ const STORAGE_KEYS = Object.freeze({
   audioMicIndicator: 'kira.settings.audioMicIndicator',
   sipStrict: 'kira.settings.sipStrict',
   landlockFailClosed: 'kira.settings.landlockFailClosed',
+  privacyLocalDiagnostics: 'kira.settings.privacyLocalDiagnostics',
+  privacyCrashReports: 'kira.settings.privacyCrashReports',
   vulkanPreCache: 'kira.settings.vulkanPreCache',
   gameModeAuto: 'kira.settings.gameModeAuto',
   apkZipSlipGuard: 'kira.settings.apkZipSlipGuard',
@@ -34,38 +38,26 @@ const STORAGE_KEYS = Object.freeze({
 });
 
 const PANELS = Object.freeze([
-  { id: 'display', label: 'Display & Glass', subtitle: 'Themes, liquid glass, color & motion', icon: 'display', tint: 'sky' },
+  { id: 'display', label: 'Appearance & Display', subtitle: 'Light/Dark/Auto, accents, Fast Graphics & motion', icon: 'display', tint: 'sky' },
   { id: 'audio', label: 'Audio', subtitle: 'PipeWire quantum, split-route & privacy', icon: 'audio', tint: 'violet' },
-  { id: 'security', label: 'Security & SIP', subtitle: 'W^X, Landlock v4, Seccomp & Ed25519', icon: 'shield', tint: 'emerald' },
+  { id: 'security', label: 'Security & Privacy', subtitle: 'W^X, Landlock v4, SIP & local-first diagnostics', icon: 'shield', tint: 'emerald' },
   { id: 'runtime', label: 'Universal Runtime', subtitle: '6-OS execution & Vulkan ICD pipeline', icon: 'runtime', tint: 'amber' },
   { id: 'kiraai', label: 'KiraAI', subtitle: 'KiraMCP v2, local GGUF & guardrails', icon: 'ai', tint: 'cyan' },
 ]);
 
-const THEMES = Object.freeze([
-  {
-    id: 'aurora-silk',
-    name: 'Aurora Silk',
-    tag: 'Default',
-    swatch: 'linear-gradient(145deg, #0b1636 0%, #1d4ed8 46%, #0f766e 100%)',
-  },
-  {
-    id: 'obsidian-pro',
-    name: 'Obsidian Pro',
-    tag: 'Studio',
-    swatch: 'linear-gradient(145deg, #07090d 0%, #1f2937 55%, #334155 100%)',
-  },
-  {
-    id: 'cobalt-glass',
-    name: 'Cobalt Glass',
-    tag: 'Aluminium',
-    swatch: 'linear-gradient(145deg, #061433 0%, #2563eb 52%, #0ea5e9 100%)',
-  },
-  {
-    id: 'daylight',
-    name: 'Daylight Glass',
-    tag: 'Light',
-    swatch: 'linear-gradient(145deg, #f8fbff 0%, #dbeafe 55%, #bfdbfe 100%)',
-  },
+const THEME_MODES = Object.freeze([
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'auto', label: 'Auto' },
+]);
+
+const FALLBACK_ACCENTS = Object.freeze([
+  { id: 'ocean', label: 'Ocean', hex: '#2563eb' },
+  { id: 'emerald', label: 'Emerald', hex: '#059669' },
+  { id: 'coral', label: 'Coral', hex: '#e11d48' },
+  { id: 'violet', label: 'Violet', hex: '#7c3aed' },
+  { id: 'amber', label: 'Amber', hex: '#d97706' },
+  { id: 'mono', label: 'Slate', hex: '#475569' },
 ]);
 
 const RUNTIMES_LIST = Object.freeze([
@@ -92,6 +84,23 @@ const ICONS = Object.freeze({
   runtime: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2.2"/><rect x="7.5" y="7.5" width="5" height="5" rx="0.8"/><path d="M7.5 2v2M12.5 2v2M7.5 16v2M12.5 16v2M2 7.5h2M2 12.5h2M16 7.5h2M16 12.5h2"/></svg>`,
   ai: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 11.8 7.6 17 9.5l-5.2 1.9L10 16.5l-1.8-5.1L3 9.5l5.2-1.9L10 2.5Z"/></svg>`,
 });
+
+function getKiraTheme() {
+  return typeof window !== 'undefined' && window.KiraTheme ? window.KiraTheme : null;
+}
+
+function getAccentOptions() {
+  const kt = getKiraTheme();
+  return Array.isArray(kt?.ACCENTS) && kt.ACCENTS.length > 0 ? kt.ACCENTS : FALLBACK_ACCENTS;
+}
+
+function resolveEffectiveMode(mode) {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches) {
+    return 'light';
+  }
+  return 'dark';
+}
 
 function readStorage(key, fallback) {
   try {
@@ -129,23 +138,6 @@ function injectStyles() {
   const style = document.createElement('style');
   style.id = STYLE_ID;
   style.textContent = `
-:root[data-theme="aurora-silk"] {
-  --status-accent: #5ea0ff;
-  --accent: #5ea0ff;
-}
-:root[data-theme="obsidian-pro"] {
-  --status-accent: #cbd5e1;
-  --accent: #e2e8f0;
-}
-:root[data-theme="cobalt-glass"] {
-  --status-accent: #60a5fa;
-  --accent: #60a5fa;
-}
-:root[data-theme="daylight"] {
-  color-scheme: light;
-  --status-accent: #007aff;
-  --accent: #007aff;
-}
 :root[data-glass-blur="off"] {
   --glass-blur: none;
   --glass-blur-subtle: none;
@@ -166,7 +158,9 @@ function injectStyles() {
   --ks-text: var(--text-primary, rgba(246, 249, 255, 0.96));
   --ks-muted: var(--text-secondary, rgba(186, 198, 224, 0.74));
   --ks-dim: rgba(154, 168, 194, 0.56);
-  --ks-accent: var(--status-accent, #5ea0ff);
+  --ks-accent: var(--accent, var(--status-accent, #5ea0ff));
+  --ks-accent-soft: color-mix(in srgb, var(--ks-accent) 18%, transparent);
+  --ks-accent-border: color-mix(in srgb, var(--ks-accent) 42%, transparent);
   --ks-emerald: #34d399;
   --ks-amber: #fbbf24;
   display: flex;
@@ -186,17 +180,24 @@ function injectStyles() {
   -webkit-font-smoothing: antialiased;
 }
 
+:root[data-perf="fast"] .kira-settings-app,
+:root[data-glass-blur="off"] .kira-settings-app {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .kira-settings-app *,
 .kira-settings-app *::before,
 .kira-settings-app *::after {
   box-sizing: border-box;
 }
 
+:root[data-theme="light"] .kira-settings-app,
 :root[data-theme="daylight"] .kira-settings-app {
-  --ks-bg: rgba(245, 248, 253, 0.78);
-  --ks-sidebar: rgba(255, 255, 255, 0.60);
-  --ks-group: rgba(255, 255, 255, 0.72);
-  --ks-group-hover: rgba(255, 255, 255, 0.90);
+  --ks-bg: rgba(245, 248, 253, 0.88);
+  --ks-sidebar: rgba(255, 255, 255, 0.72);
+  --ks-group: rgba(255, 255, 255, 0.82);
+  --ks-group-hover: rgba(255, 255, 255, 0.96);
   --ks-border: rgba(15, 23, 42, 0.12);
   --ks-border-subtle: rgba(15, 23, 42, 0.07);
   --ks-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
@@ -207,7 +208,7 @@ function injectStyles() {
 
 /* Sidebar */
 .ks-sidebar {
-  width: 214px;
+  width: 218px;
   min-width: 186px;
   flex-shrink: 0;
   display: flex;
@@ -233,8 +234,8 @@ function injectStyles() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(145deg, rgba(94, 160, 255, 0.28), rgba(167, 139, 250, 0.28));
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: linear-gradient(145deg, var(--ks-accent-soft), rgba(167, 139, 250, 0.24));
+  border: 1px solid var(--ks-accent-border);
   box-shadow: var(--ks-specular);
   font-weight: 700;
   font-size: 13px;
@@ -287,8 +288,8 @@ function injectStyles() {
 }
 
 .ks-nav-item.is-active {
-  background: rgba(94, 160, 255, 0.17);
-  border-color: rgba(94, 160, 255, 0.36);
+  background: var(--ks-accent-soft);
+  border-color: var(--ks-accent-border);
   color: var(--ks-text);
   font-weight: 600;
   box-shadow: var(--ks-specular);
@@ -391,7 +392,7 @@ function injectStyles() {
   gap: 14px;
 }
 
-/* macOS / iOS Grouped Preference Section */
+/* Grouped Preference Section */
 .ks-section {
   display: flex;
   flex-direction: column;
@@ -451,7 +452,7 @@ function injectStyles() {
   color: var(--ks-muted);
 }
 
-/* iOS / macOS Glass Switch */
+/* Switch */
 .ks-switch {
   position: relative;
   width: 38px;
@@ -499,6 +500,7 @@ function injectStyles() {
   flex-shrink: 0;
 }
 
+:root[data-theme="light"] .ks-segmented,
 :root[data-theme="daylight"] .ks-segmented {
   background: rgba(15, 23, 42, 0.06);
 }
@@ -522,65 +524,66 @@ function injectStyles() {
 }
 
 .ks-seg-btn.is-active {
-  background: rgba(94, 160, 255, 0.24);
+  background: var(--ks-accent-soft);
   color: var(--ks-text);
   box-shadow: var(--ks-specular);
 }
 
-/* Theme Grid */
-.ks-theme-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+/* Accent Swatch Picker */
+.ks-accent-row {
+  display: flex;
+  flex-direction: column;
   gap: 9px;
-  padding: 11px 12px;
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--ks-border-subtle);
+}
+
+.ks-accent-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
 }
 
 @media (max-width: 680px) {
-  .ks-theme-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .ks-accent-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-.ks-theme-card {
+.ks-accent-btn {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px;
-  border-radius: 10px;
+  padding: 7px 6px;
+  border-radius: 9px;
   border: 1px solid var(--ks-border);
   background: rgba(255, 255, 255, 0.03);
   color: var(--ks-text);
-  cursor: pointer;
-  text-align: left;
   font-family: inherit;
-  transition: border-color 140ms ease, transform 120ms ease, background 140ms ease;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
 }
 
-.ks-theme-card:hover {
+.ks-accent-btn:hover {
   background: var(--ks-group-hover);
   transform: translateY(-1px);
 }
 
-.ks-theme-card.is-selected {
+.ks-accent-btn.is-active {
   border-color: var(--ks-accent);
+  background: var(--ks-accent-soft);
   box-shadow: 0 0 0 1px var(--ks-accent);
 }
 
-.ks-theme-swatch {
-  height: 40px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-}
-
-.ks-theme-name {
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
-.ks-theme-tag {
-  font-size: 10px;
-  color: var(--ks-muted);
+.ks-accent-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 
 /* Status Pills & Chips */
@@ -606,8 +609,8 @@ function injectStyles() {
 }
 
 .ks-pill.is-accent {
-  background: rgba(94, 160, 255, 0.15);
-  border-color: rgba(94, 160, 255, 0.36);
+  background: var(--ks-accent-soft);
+  border-color: var(--ks-accent-border);
   color: var(--ks-accent);
 }
 
@@ -629,8 +632,8 @@ function injectStyles() {
   font-size: 10.5px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(94, 160, 255, 0.12);
-  border: 1px solid rgba(94, 160, 255, 0.28);
+  background: var(--ks-accent-soft);
+  border: 1px solid var(--ks-accent-border);
   color: var(--ks-text);
 }
 `;
@@ -675,9 +678,19 @@ export function createSettingsApp(api = {}) {
   root.setAttribute('aria-label', 'KiraSettings');
 
   const ds = typeof document !== 'undefined' ? document.documentElement?.dataset : {};
+  const initialTheme = getKiraTheme()?.getState?.();
+  const initialMode = initialTheme?.mode || ds?.themePref || readStorage(STORAGE_KEYS.themeMode, 'dark');
+  const initialAccent = initialTheme?.accent || ds?.accent || readStorage(STORAGE_KEYS.themeAccent, 'ocean');
+  const initialFast = typeof initialTheme?.fastGraphics === 'boolean'
+    ? initialTheme.fastGraphics
+    : ds?.perf === 'fast' || readBool(STORAGE_KEYS.fastGraphics, false);
+
   const state = {
     activePanel: 'display',
-    theme: ds?.theme || readStorage(STORAGE_KEYS.theme, 'aurora-silk'),
+    themeMode: initialMode,
+    themeEffective: initialTheme?.effective || resolveEffectiveMode(initialMode),
+    themeAccent: initialAccent,
+    fastGraphics: initialFast,
     glassBlur: readBool(STORAGE_KEYS.glassBlur, true),
     glassOpaque: readBool(STORAGE_KEYS.glassOpaque, false),
     glassGuard: ds?.glassGuard || readStorage(STORAGE_KEYS.glassGuard, 'auto'),
@@ -693,6 +706,8 @@ export function createSettingsApp(api = {}) {
     audioMicIndicator: readBool(STORAGE_KEYS.audioMicIndicator, true),
     sipStrict: readBool(STORAGE_KEYS.sipStrict, true),
     landlockFailClosed: readBool(STORAGE_KEYS.landlockFailClosed, true),
+    privacyLocalDiagnostics: readBool(STORAGE_KEYS.privacyLocalDiagnostics, true),
+    privacyCrashReports: readBool(STORAGE_KEYS.privacyCrashReports, false),
     vulkanPreCache: readBool(STORAGE_KEYS.vulkanPreCache, true),
     gameModeAuto: readBool(STORAGE_KEYS.gameModeAuto, true),
     apkZipSlipGuard: readBool(STORAGE_KEYS.apkZipSlipGuard, true),
@@ -714,7 +729,14 @@ export function createSettingsApp(api = {}) {
   function applyDocumentSettings() {
     if (typeof document === 'undefined' || !document.documentElement) return;
     const d = document.documentElement.dataset;
-    d.theme = state.theme;
+    if (!getKiraTheme()) {
+      const effective = resolveEffectiveMode(state.themeMode);
+      state.themeEffective = effective;
+      d.theme = effective;
+      d.themePref = state.themeMode;
+      d.accent = state.themeAccent;
+      d.perf = state.fastGraphics ? 'fast' : 'balanced';
+    }
     d.glassBlur = state.glassBlur ? 'on' : 'off';
     d.glassOpaque = state.glassOpaque ? 'on' : 'off';
     d.glassGuard = state.glassGuard;
@@ -724,6 +746,75 @@ export function createSettingsApp(api = {}) {
     d.dockMagnification = state.dockMagnification ? 'on' : 'off';
     d.stageManager = state.stageManager ? 'on' : 'off';
     d.reducedMotion = state.reducedMotion ? 'on' : 'off';
+  }
+
+  function applyThemeMode(mode, label) {
+    const kt = getKiraTheme();
+    state.themeMode = mode;
+    if (kt && typeof kt.setMode === 'function') {
+      kt.setMode(mode);
+    } else {
+      writeStorage(STORAGE_KEYS.themeMode, mode);
+      applyDocumentSettings();
+    }
+    showFeedback(`Appearance: ${label || mode}`);
+  }
+
+  function applyThemeAccent(accentId, label) {
+    const kt = getKiraTheme();
+    state.themeAccent = accentId;
+    if (kt && typeof kt.setAccent === 'function') {
+      kt.setAccent(accentId);
+    } else {
+      writeStorage(STORAGE_KEYS.themeAccent, accentId);
+      applyDocumentSettings();
+    }
+    showFeedback(`Accent: ${label || accentId}`);
+  }
+
+  function applyFastGraphics(enabled) {
+    const kt = getKiraTheme();
+    state.fastGraphics = Boolean(enabled);
+    if (kt && typeof kt.setFastGraphics === 'function') {
+      kt.setFastGraphics(state.fastGraphics);
+    } else {
+      writeStorage(STORAGE_KEYS.fastGraphics, state.fastGraphics ? 'true' : 'false');
+      applyDocumentSettings();
+    }
+    showFeedback(`Fast Graphics ${state.fastGraphics ? 'enabled' : 'disabled'}`);
+  }
+
+  function syncFromThemeEngine(detail) {
+    const next = detail || getKiraTheme()?.getState?.();
+    if (!next) return;
+    let changed = false;
+    if (typeof next.mode === 'string' && next.mode !== state.themeMode) {
+      state.themeMode = next.mode;
+      changed = true;
+    }
+    if (typeof next.effective === 'string' && next.effective !== state.themeEffective) {
+      state.themeEffective = next.effective;
+      changed = true;
+    }
+    if (typeof next.accent === 'string' && next.accent !== state.themeAccent) {
+      state.themeAccent = next.accent;
+      changed = true;
+    }
+    if (typeof next.fastGraphics === 'boolean' && next.fastGraphics !== state.fastGraphics) {
+      state.fastGraphics = next.fastGraphics;
+      changed = true;
+    }
+    if (changed && state.activePanel === 'display') {
+      renderPanel();
+    }
+  }
+
+  function handleThemeChange(ev) {
+    syncFromThemeEngine(ev?.detail);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kira:theme-change', handleThemeChange);
   }
 
   applyDocumentSettings();
@@ -743,7 +834,7 @@ export function createSettingsApp(api = {}) {
   sidebar.appendChild(nav);
 
   const sidebarFoot = el('div', 'ks-sidebar-foot');
-  sidebarFoot.appendChild(el('span', '', 'Aluminium Glass'));
+  sidebarFoot.appendChild(el('span', '', 'KiraShell'));
   sidebarFoot.appendChild(el('span', '', 'v0.1.0-alpha'));
   sidebar.appendChild(sidebarFoot);
 
@@ -823,11 +914,15 @@ export function createSettingsApp(api = {}) {
     for (const opt of options) {
       const btn = el('button', `ks-seg-btn${opt.value === activeVal ? ' is-active' : ''}`, opt.label);
       btn.type = 'button';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', opt.value === activeVal ? 'true' : 'false');
       btn.addEventListener('click', () => {
         for (const sibling of seg.querySelectorAll('.ks-seg-btn')) {
           sibling.classList.remove('is-active');
+          sibling.setAttribute('aria-checked', 'false');
         }
         btn.classList.add('is-active');
+        btn.setAttribute('aria-checked', 'true');
         onSelect(opt.value, opt.label);
       });
       seg.appendChild(btn);
@@ -868,26 +963,73 @@ export function createSettingsApp(api = {}) {
   }
 
   function renderDisplayPanel() {
-    const { sec: themeSec, group: themeGroup } = makeSection('Wallpaper & Appearance');
-    const grid = el('div', 'ks-theme-grid');
-    for (const theme of THEMES) {
-      const card = el('button', `ks-theme-card${state.theme === theme.id ? ' is-selected' : ''}`);
-      card.type = 'button';
-      const swatch = el('div', 'ks-theme-swatch');
-      swatch.style.background = theme.swatch;
-      card.appendChild(swatch);
-      card.appendChild(el('div', 'ks-theme-name', theme.name));
-      card.appendChild(el('div', 'ks-theme-tag', theme.tag));
-      card.addEventListener('click', () => {
-        state.theme = theme.id;
-        writeStorage(STORAGE_KEYS.theme, theme.id);
-        applyDocumentSettings();
-        renderPanel();
-        showFeedback(`Theme set to ${theme.name}`);
-      });
-      grid.appendChild(card);
+    const liveTheme = getKiraTheme()?.getState?.();
+    if (liveTheme) {
+      state.themeMode = liveTheme.mode;
+      state.themeEffective = liveTheme.effective;
+      state.themeAccent = liveTheme.accent;
+      state.fastGraphics = Boolean(liveTheme.fastGraphics);
     }
-    themeGroup.appendChild(grid);
+
+    const { sec: themeSec, group: themeGroup } = makeSection('Appearance & Theme');
+    themeGroup.appendChild(
+      makeSegmentedRow(
+        'Appearance Mode',
+        'Switch between Light, Dark, or Auto to follow system preference.',
+        THEME_MODES,
+        state.themeMode,
+        (val, lbl) => {
+          applyThemeMode(val, lbl);
+        }
+      )
+    );
+
+    const accentRow = el('div', 'ks-accent-row');
+    const accentInfo = el('div', 'ks-row-info');
+    accentInfo.appendChild(el('div', 'ks-row-label', 'Accent Color'));
+    accentInfo.appendChild(el('div', 'ks-row-desc', 'Choose a system highlight color applied across windows, buttons, and focus rings.'));
+    accentRow.appendChild(accentInfo);
+
+    const accentGrid = el('div', 'ks-accent-grid');
+    accentGrid.setAttribute('role', 'radiogroup');
+    accentGrid.setAttribute('aria-label', 'Accent Color');
+    for (const accent of getAccentOptions()) {
+      const isSelected = state.themeAccent === accent.id;
+      const btn = el('button', `ks-accent-btn${isSelected ? ' is-active' : ''}`);
+      btn.type = 'button';
+      btn.dataset.accentId = accent.id;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+      btn.setAttribute('aria-label', `${accent.label} accent`);
+      const dot = el('span', 'ks-accent-dot');
+      dot.style.background = accent.hex;
+      dot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dot);
+      btn.appendChild(el('span', '', accent.label));
+      btn.addEventListener('click', () => {
+        for (const sibling of accentGrid.querySelectorAll('.ks-accent-btn')) {
+          sibling.classList.remove('is-active');
+          sibling.setAttribute('aria-checked', 'false');
+        }
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-checked', 'true');
+        applyThemeAccent(accent.id, accent.label);
+      });
+      accentGrid.appendChild(btn);
+    }
+    accentRow.appendChild(accentGrid);
+    themeGroup.appendChild(accentRow);
+
+    themeGroup.appendChild(
+      makeToggleRow(
+        'Fast Graphics',
+        'Disable backdrop blur for Intel HD and legacy GPUs to keep compositing fast.',
+        state.fastGraphics,
+        (val) => {
+          applyFastGraphics(val);
+        }
+      )
+    );
     scrollArea.appendChild(themeSec);
 
     const { sec: glassSec, group: glassGroup } = makeSection('Liquid Glass & Color');
@@ -1138,6 +1280,41 @@ export function createSettingsApp(api = {}) {
     );
     scrollArea.appendChild(sipSec);
 
+    const { sec: privSec, group: privGroup } = makeSection('Privacy & Diagnostics');
+    privGroup.appendChild(
+      makeToggleRow(
+        '100% Local-First Diagnostics',
+        'Keep health logs, fault traces, and system diagnostics strictly on this device.',
+        state.privacyLocalDiagnostics,
+        (val) => {
+          state.privacyLocalDiagnostics = val;
+          writeStorage(STORAGE_KEYS.privacyLocalDiagnostics, val ? 'on' : 'off');
+          showFeedback(`Local-First Diagnostics ${val ? 'enabled' : 'disabled'}`);
+        }
+      )
+    );
+    privGroup.appendChild(
+      makeToggleRow(
+        'Opt-In Anonymized Crash Reports',
+        'OFF by default. Every anonymized crash bundle is shown for your review before sending.',
+        state.privacyCrashReports,
+        (val) => {
+          state.privacyCrashReports = val;
+          writeStorage(STORAGE_KEYS.privacyCrashReports, val ? 'on' : 'off');
+          showFeedback(`Anonymized Crash Reports ${val ? 'opted in' : 'disabled'}`);
+        }
+      )
+    );
+    privGroup.appendChild(
+      makeInfoRow(
+        'Zero Silent Background Tracking',
+        'No background telemetry beacons, advertising IDs, or silent analytics daemons.',
+        'Guaranteed',
+        'ok'
+      )
+    );
+    scrollArea.appendChild(privSec);
+
     const { sec: ipcSec, group: ipcGroup } = makeSection('Kernel & IPC Hardening');
     ipcGroup.appendChild(makeInfoRow('Seccomp-BPF Syscall Filter', 'Blocks unsafe syscalls and io_uring privilege escalation.', 'Enforced', 'ok'));
     ipcGroup.appendChild(makeInfoRow('AF_UNIX 0600 + SO_PEERCRED', 'Owner-only local sockets with kernel UID authentication.', 'Verified', 'ok'));
@@ -1318,6 +1495,9 @@ export function createSettingsApp(api = {}) {
   hydrateLiveTelemetry();
 
   root.destroy = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kira:theme-change', handleThemeChange);
+    }
     if (toastTimer) {
       clearTimeout(toastTimer);
       toastTimer = null;

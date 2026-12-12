@@ -157,11 +157,17 @@ static bool wd_is_safe_path(const char *path) {
         if (c < 0x20U || c >= 0x7FU || wd_is_shell_metachar((char)c)) {
             return false;
         }
-        /* Reject parent directory traversal segments */
-        if (path[i] == '.' && i + 1U < len && path[i + 1U] == '.') {
-            bool prev_slash = (i == 0U || path[i - 1U] == '/');
-            bool next_slash = (i + 2U == len || path[i + 2U] == '/');
-            if (prev_slash && next_slash) {
+        /* Reject non-canonical double slashes */
+        if (c == '/' && i + 1U < len && path[i + 1U] == '/') {
+            return false;
+        }
+        /* Reject '.' and '..' path segments */
+        if (c == '.' && (i == 0U || path[i - 1U] == '/')) {
+            if (i + 1U == len || path[i + 1U] == '/') {
+                return false;
+            }
+            if (i + 1U < len && path[i + 1U] == '.' &&
+                (i + 2U == len || path[i + 2U] == '/')) {
                 return false;
             }
         }
@@ -169,33 +175,31 @@ static bool wd_is_safe_path(const char *path) {
     return true;
 }
 
-static bool wd_is_safe_socket_path(const char *path) {
-    size_t len;
-    if (!path || path[0] == '\0') {
+static bool wd_is_safe_local_path(const char *path) {
+    if (!path || path[0] == '\0' || path[0] == '-') {
         return false;
     }
-    if (!wd_is_nul_terminated(path, KIRA_WAYDROID_PATH_MAX)) {
-        return false;
+    if (path[0] == '/') {
+        return wd_is_safe_path(path);
     }
-    len = strlen(path);
-    if (len == 0U || len >= KIRA_WAYDROID_PATH_MAX) {
-        return false;
-    }
-    for (size_t i = 0U; i < len; i++) {
+    for (size_t i = 0U; path[i] != '\0'; i++) {
         unsigned char c = (unsigned char)path[i];
-        if (c < 0x20U || c >= 0x7FU || wd_is_shell_metachar((char)c)) {
+        if (c < 0x20U || c == 0x7FU || c == ';' || c == '|' || c == '&' ||
+            c == '$' || c == '`' || c == '<' || c == '>' || c == '\\' ||
+            c == '\'' || c == '"' || c == '\n' || c == '\r') {
             return false;
         }
-        /* Reject parent directory traversal segments */
-        if (path[i] == '.' && i + 1U < len && path[i + 1U] == '.') {
-            bool prev_slash = (i == 0U || path[i - 1U] == '/');
-            bool next_slash = (i + 2U == len || path[i + 2U] == '/');
-            if (prev_slash && next_slash) {
-                return false;
-            }
+        if (c == '.' && path[i + 1U] == '.' &&
+            (i == 0U || path[i - 1U] == '/') &&
+            (path[i + 2U] == '\0' || path[i + 2U] == '/')) {
+            return false;
         }
     }
     return true;
+}
+
+static bool wd_is_safe_socket_path(const char *path) {
+    return wd_is_safe_local_path(path);
 }
 
 static bool wd_is_safe_token(const char *s, size_t max_len) {
@@ -254,8 +258,11 @@ static uint32_t wd_read_le32(const uint8_t *p) {
 
 static bool wd_pread_all(int fd, uint8_t *buf, size_t len, uint64_t offset) {
     size_t done = 0U;
+    if (offset > (uint64_t)INT64_MAX || (uint64_t)len > (uint64_t)INT64_MAX - offset) {
+        return false;
+    }
     while (done < len) {
-        ssize_t n = pread(fd, buf + done, len - done, (off_t)(offset + done));
+        ssize_t n = pread(fd, buf + done, len - done, (off_t)(offset + (uint64_t)done));
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -278,6 +285,10 @@ static bool wd_zip_entry_is_safe(const uint8_t *name, size_t name_len) {
     }
     /* Reject leading '/' or '\' */
     if (name[0] == '/' || name[0] == '\\') {
+        return false;
+    }
+    /* Reject Windows drive-letter prefixed paths (e.g. C:foo or C:/foo) */
+    if (name_len >= 2U && wd_is_ascii_alpha(name[0]) && name[1] == ':') {
         return false;
     }
     for (size_t i = 0U; i < name_len; i++) {
@@ -556,14 +567,27 @@ kira_waydroid_err_t kira_waydroid_cfg_validate(const kira_waydroid_cfg_t *cfg) {
     if (!wd_is_safe_token(cfg->vendor_type, sizeof(cfg->vendor_type))) {
         return KIRA_WAYDROID_ERR_UNSAFE_INPUT;
     }
+    if (cfg->prop_count > KIRA_WAYDROID_MAX_PROPS) {
+        return KIRA_WAYDROID_ERR_UNSAFE_INPUT;
+    }
+    for (size_t i = 0U; i < cfg->prop_count; i++) {
+        if (!kira_waydroid_validate_prop_key(cfg->props[i].key) ||
+            !kira_waydroid_validate_prop_value(cfg->props[i].value)) {
+            return KIRA_WAYDROID_ERR_UNSAFE_INPUT;
+        }
+    }
     return KIRA_WAYDROID_OK;
 }
 
 const char *kira_waydroid_cfg_get_prop(const kira_waydroid_cfg_t *cfg, const char *key) {
+    size_t count;
     if (!cfg || !key) {
         return NULL;
     }
-    for (size_t i = 0U; i < cfg->prop_count; i++) {
+    count = (cfg->prop_count <= KIRA_WAYDROID_MAX_PROPS)
+                ? cfg->prop_count
+                : KIRA_WAYDROID_MAX_PROPS;
+    for (size_t i = 0U; i < count; i++) {
         if (strcmp(cfg->props[i].key, key) == 0) {
             return cfg->props[i].value;
         }
@@ -960,6 +984,12 @@ kira_waydroid_err_t kira_waydroid_validate_apk_file(const char *apk_path,
     if (!apk_path || apk_path[0] == '\0') {
         return KIRA_WAYDROID_ERR_INVALID_ARG;
     }
+    for (const char *p = apk_path; *p != '\0'; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20U || c == 0x7FU) {
+            return KIRA_WAYDROID_ERR_UNSAFE_INPUT;
+        }
+    }
 
     fd = open(apk_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
@@ -1030,11 +1060,14 @@ kira_waydroid_err_t kira_waydroid_validate_apk_file(const char *apk_path,
                 if (disk_num == 0U && cd_disk == 0U &&
                     entries_disk == entries_total &&
                     entries_total > 0U &&
+                    entries_total != 0xFFFFU &&
                     entries_total < KIRA_WAYDROID_APK_MAX_ENTRIES &&
                     cd_size > 0U &&
+                    cd_size != 0xFFFFFFFFU &&
                     cd_size <= (32U * 1024U * 1024U) &&
                     cd_offset != 0xFFFFFFFFU &&
-                    (uint64_t)cd_offset + (uint64_t)cd_size <= eocd_file_offset) {
+                    (uint64_t)cd_offset <= eocd_file_offset &&
+                    (uint64_t)cd_size <= eocd_file_offset - (uint64_t)cd_offset) {
                     eocd_found = true;
                 }
                 break;
@@ -1065,14 +1098,16 @@ kira_waydroid_err_t kira_waydroid_validate_apk_file(const char *apk_path,
         size_t pos = 0U;
         for (uint16_t idx = 0U; idx < entries_total; idx++) {
             const uint8_t *hdr;
+            uint16_t ver_made_by;
             uint16_t name_len;
             uint16_t extra_len;
             uint16_t comment_len;
+            uint32_t ext_attr;
             uint32_t lh_offset;
             uint64_t entry_total;
             const uint8_t *name_ptr;
 
-            if (pos + 46U > (size_t)cd_size) {
+            if ((size_t)cd_size - pos < 46U) {
                 res = KIRA_WAYDROID_ERR_BAD_APK;
                 goto cleanup;
             }
@@ -1083,24 +1118,45 @@ kira_waydroid_err_t kira_waydroid_validate_apk_file(const char *apk_path,
                 goto cleanup;
             }
 
+            ver_made_by = wd_read_le16(hdr + 4U);
             name_len = wd_read_le16(hdr + 28U);
             extra_len = wd_read_le16(hdr + 30U);
             comment_len = wd_read_le16(hdr + 32U);
+            ext_attr = wd_read_le32(hdr + 38U);
             lh_offset = wd_read_le32(hdr + 42U);
 
-            if (name_len == 0U || lh_offset >= cd_offset) {
+            if (name_len == 0U || lh_offset >= cd_offset ||
+                (cd_offset - lh_offset) < 30U) {
                 res = KIRA_WAYDROID_ERR_BAD_APK;
                 goto cleanup;
             }
 
             entry_total = 46ULL + (uint64_t)name_len +
                           (uint64_t)extra_len + (uint64_t)comment_len;
-            if ((uint64_t)pos + entry_total > (uint64_t)cd_size) {
+            if (entry_total > (uint64_t)cd_size - (uint64_t)pos) {
                 res = KIRA_WAYDROID_ERR_BAD_APK;
                 goto cleanup;
             }
 
             name_ptr = hdr + 46U;
+
+            /* Reject Unix symlinks (symlink Zip-Slip) and special device entries */
+            if ((ver_made_by >> 8U) == 3U) {
+                uint32_t unix_type = (ext_attr >> 16U) & 0170000U;
+                if (unix_type == 0120000U) {
+                    check->has_zip_slip = true;
+                    wd_record_offending_entry(check->offending_entry,
+                                              sizeof(check->offending_entry),
+                                              name_ptr, (size_t)name_len);
+                    res = KIRA_WAYDROID_ERR_ZIP_SLIP;
+                    goto cleanup;
+                }
+                if (unix_type != 0U && unix_type != 0100000U && unix_type != 0040000U) {
+                    res = KIRA_WAYDROID_ERR_BAD_APK;
+                    goto cleanup;
+                }
+            }
+
             if (!wd_zip_entry_is_safe(name_ptr, (size_t)name_len)) {
                 check->has_zip_slip = true;
                 wd_record_offending_entry(check->offending_entry,
@@ -1614,7 +1670,7 @@ kira_waydroid_err_t kira_waydroid_ctrl_send_intent(kira_waydroid_ctrl_t *ctrl,
 }
 
 /* -------------------------------------------------------------------------
- * Scoped binderfs & Split-Privilege Wayland Socket Isolation API (RFC-W20-T3-A)
+ * Scoped binderfs & Split-Privilege Wayland Socket Isolation API
  * ------------------------------------------------------------------------- */
 
 int kira_waydroid_validate_isolation(const kira_waydroid_isolation_t *iso) {
@@ -1656,7 +1712,7 @@ int kira_waydroid_validate_isolation(const kira_waydroid_isolation_t *iso) {
 }
 
 /* -------------------------------------------------------------------------
- * Waydroid Android APK Binder Bridge Hardening API (Team 3 Wave 20)
+ * Waydroid Android APK Binder Bridge Hardening API
  * ------------------------------------------------------------------------- */
 
 static bool wd_has_unsafe_path_chars_or_dotdot(const char *path, size_t len) {
@@ -1665,7 +1721,16 @@ static bool wd_has_unsafe_path_chars_or_dotdot(const char *path, size_t len) {
         if (c < 0x20U || c >= 0x7FU || wd_is_shell_metachar((char)c)) {
             return true;
         }
+        /* Reject non-canonical double slashes */
+        if (c == '/' && i + 1U < len && path[i + 1U] == '/') {
+            return true;
+        }
+        /* Reject any ".." sequence and "." path components */
         if (c == '.' && i + 1U < len && path[i + 1U] == '.') {
+            return true;
+        }
+        if (c == '.' && (i == 0U || path[i - 1U] == '/') &&
+            (i + 1U == len || path[i + 1U] == '/')) {
             return true;
         }
     }
@@ -1684,7 +1749,7 @@ int kira_waydroid_validate_apk_bridge(const char *binder_node,
         return -1;
     }
 
-    /* Validate binder_node: must start with "/dev/binderfs/" or "/dev/binder", no ".." */
+    /* Validate binder_node: must be /dev/binder[0-9]* or /dev/binderfs/<node> */
     if (!wd_is_nul_terminated(binder_node, KIRA_WAYDROID_PATH_MAX)) {
         return -1;
     }
@@ -1699,12 +1764,16 @@ int kira_waydroid_validate_apk_bridge(const char *binder_node,
         return -1;
     }
     if (strncmp(binder_node, "/dev/binderfs/", 14U) == 0) {
-        if (binder_len <= 14U) {
+        if (binder_len <= 14U || binder_node[14U] == '-') {
             return -1;
         }
-    } else if (strcmp(binder_node, "/dev/binderfs") == 0) {
-        return -1;
-    } else if (strncmp(binder_node, "/dev/binder", 11U) != 0) {
+    } else if (strncmp(binder_node, "/dev/binder", 11U) == 0) {
+        for (size_t i = 11U; i < binder_len; i++) {
+            if (!wd_is_ascii_digit((unsigned char)binder_node[i])) {
+                return -1;
+            }
+        }
+    } else {
         return -1;
     }
 
@@ -1718,7 +1787,7 @@ int kira_waydroid_validate_apk_bridge(const char *binder_node,
         return -1;
     }
 
-    /* Validate install_dir: safe absolute path, no "/data/local/tmp", no ".." */
+    /* Validate install_dir: safe canonical absolute path, no "/data/local/tmp" */
     if (!wd_is_nul_terminated(install_dir, KIRA_WAYDROID_PATH_MAX)) {
         return -1;
     }
@@ -1737,7 +1806,7 @@ int kira_waydroid_validate_apk_bridge(const char *binder_node,
 }
 
 /* -------------------------------------------------------------------------
- * Wave 21 L5a: Waydroid 0 MiB Idle Teardown + Private binderfs + memfd
+ * Waydroid 0 MiB Idle Teardown + Private binderfs + memfd
  * ------------------------------------------------------------------------- */
 
 int kira_wd_plan_zero_idle_teardown(uint32_t idle_sec,
@@ -1768,22 +1837,20 @@ int kira_wd_probe_binderfs(const char *features_dir,
     out->rust_binder_ready = false;
 
     if (features_dir && features_dir[0] != '\0') {
-        if (access(features_dir, R_OK) == 0) {
-            char rust_path[KIRA_WAYDROID_PATH_MAX + 32U];
-            size_t dir_len = strlen(features_dir);
-            int n;
-
+        int dirfd;
+        if (!wd_is_safe_local_path(features_dir)) {
+            return -EINVAL;
+        }
+        dirfd = open(features_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (dirfd >= 0) {
+            int rfd;
             out->binderfs_present = true;
-
-            if (dir_len > 0U && features_dir[dir_len - 1U] == '/') {
-                n = snprintf(rust_path, sizeof(rust_path), "%srust_binder", features_dir);
-            } else {
-                n = snprintf(rust_path, sizeof(rust_path), "%s/rust_binder", features_dir);
-            }
-
-            if (n > 0 && (size_t)n < sizeof(rust_path) && access(rust_path, R_OK) == 0) {
+            rfd = openat(dirfd, "rust_binder", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (rfd >= 0) {
                 out->rust_binder_ready = true;
+                (void)close(rfd);
             }
+            (void)close(dirfd);
         }
     }
 
@@ -1852,7 +1919,7 @@ int kira_wd_w28_selftest(void) {
 }
 
 /* -------------------------------------------------------------------------
- * Wave 29 M5: Dynamic BINDER_CTL_ADD Allocator (Linux 6.18+/7.4 Rust Binder)
+ * Dynamic BINDER_CTL_ADD Allocator (Linux 6.18+/7.4 Rust Binder)
  * ------------------------------------------------------------------------- */
 
 static uint32_t g_wd_binder_nodes_allocated = 0U;
@@ -1860,7 +1927,7 @@ static uint32_t g_wd_binder_nodes_allocated = 0U;
 int kira_wd_validate_binder_name(const char *name) {
     size_t len = 0U;
 
-    if (!name || name[0] == '\0') {
+    if (!name || name[0] == '\0' || name[0] == '-') {
         return -EINVAL;
     }
 
@@ -1884,6 +1951,7 @@ int kira_wd_binder_ctl_add(const char *binder_ctl_path,
                            uint32_t *out_major,
                            uint32_t *out_minor) {
     kira_wd_binderfs_dev_t dev;
+    struct stat st;
     size_t name_len;
     int fd;
 
@@ -1891,7 +1959,7 @@ int kira_wd_binder_ctl_add(const char *binder_ctl_path,
         return -EINVAL;
     }
 
-    if (!wd_is_safe_socket_path(binder_ctl_path)) {
+    if (!wd_is_safe_local_path(binder_ctl_path)) {
         return -EINVAL;
     }
 
@@ -1903,14 +1971,27 @@ int kira_wd_binder_ctl_add(const char *binder_ctl_path,
         return -ENOSPC;
     }
 
-    fd = open(binder_ctl_path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    fd = open(binder_ctl_path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         int err = errno;
         return (err > 0) ? -err : -EIO;
     }
 
+    if (fstat(fd, &st) != 0) {
+        (void)close(fd);
+        return -EIO;
+    }
+    if (!S_ISCHR(st.st_mode)) {
+        (void)close(fd);
+        return -ENOTTY;
+    }
+
     memset(&dev, 0, sizeof(dev));
     name_len = strlen(node_name);
+    if (name_len >= sizeof(dev.name)) {
+        (void)close(fd);
+        return -EINVAL;
+    }
     memcpy(dev.name, node_name, name_len);
     dev.name[name_len] = '\0';
 
@@ -1988,7 +2069,7 @@ int kira_wd_w29_selftest(void) {
 }
 
 /* -------------------------------------------------------------------------
- * Wave 30 P5 Part B: Parent-Side PSI-v2 Throttled readahead(2) Prefetcher
+ * Parent-Side PSI-v2 Throttled readahead(2) Prefetcher
  * ------------------------------------------------------------------------- */
 
 static bool wd_parse_psi_bp(const char *buf, const char *prefix, uint32_t *out_bp) {
@@ -2039,16 +2120,22 @@ int kira_wd_probe_psi_mem(const char *psi_path,
                           kira_psi_level_t *out_level) {
     const char *path = psi_path ? psi_path : "/proc/pressure/memory";
     char buf[512];
+    struct stat st;
     uint32_t s_bp = 0U, f_bp = 0U;
     if (some_bp) { *some_bp = 0U; }
     if (full_bp) { *full_bp = 0U; }
     if (out_level) { *out_level = KIRA_MGLRU_PSI_NONE; }
-    if (path[0] == '\0') {
+    if (!wd_is_safe_path(path)) {
         return -EINVAL;
     }
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-        return (errno > 0) ? -errno : -EIO;
+        int err = errno;
+        return (err == ELOOP) ? -EINVAL : ((err > 0) ? -err : -EIO);
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        (void)close(fd);
+        return -EINVAL;
     }
     ssize_t n = read(fd, buf, sizeof(buf) - 1U);
     int err = errno;
@@ -2078,8 +2165,11 @@ int kira_wd_prefetch_profile(int base_dirfd,
         *bytes_queued_out = 0U;
     }
     if (base_dirfd < 0 || !rel_file || rel_file[0] == '\0' ||
-        rel_file[0] == '/' || strstr(rel_file, "..") != NULL ||
+        rel_file[0] == '/' || !wd_is_nul_terminated(rel_file, KIRA_WAYDROID_PATH_MAX) ||
         (!ext && n_ext > 0U) || n_ext > KIRA_PREFETCH_MAX_EXTENTS) {
+        return -EINVAL;
+    }
+    if (wd_has_unsafe_path_chars_or_dotdot(rel_file, strlen(rel_file))) {
         return -EINVAL;
     }
     if (psi == KIRA_MGLRU_PSI_CRITICAL) {
@@ -2118,12 +2208,13 @@ int kira_wd_prefetch_profile(int base_dirfd,
         if (st.st_size <= 0 || ext[i].offset >= (uint64_t)st.st_size || ext[i].length == 0U) {
             continue;
         }
-        size_t len = (size_t)ext[i].length;
+        uint64_t len64 = (uint64_t)ext[i].length;
         uint64_t rem_file = (uint64_t)st.st_size - ext[i].offset;
         size_t rem_budget = total_cap - queued;
-        if (len > ext_cap) { len = ext_cap; }
-        if ((uint64_t)len > rem_file) { len = (size_t)rem_file; }
-        if (len > rem_budget) { len = rem_budget; }
+        if (len64 > (uint64_t)ext_cap) { len64 = (uint64_t)ext_cap; }
+        if (len64 > rem_file) { len64 = rem_file; }
+        if (len64 > (uint64_t)rem_budget) { len64 = (uint64_t)rem_budget; }
+        size_t len = (size_t)len64;
         if (len > 0U && readahead(fd, (off64_t)ext[i].offset, len) == 0) {
             queued += len;
         }
@@ -2215,14 +2306,19 @@ cleanup:
 }
 
 /* -------------------------------------------------------------------------
- * Wave 31 Q5: Kira-BinderFreezeGuard (Two-Phase Binder + Cgroup v2 Freeze)
+ * Kira-BinderFreezeGuard (Two-Phase Binder + Cgroup v2 Freeze)
  * ------------------------------------------------------------------------- */
 
 static int wd_write_cgroup_freeze(const char *path, char state_ch) {
-    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         int err = errno;
         return (err > 0) ? -err : -EIO;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        (void)close(fd);
+        return -EINVAL;
     }
     ssize_t n;
     do {
@@ -2404,7 +2500,7 @@ cleanup:
 }
 
 /* -------------------------------------------------------------------------
- * Wave 47 N210: Kira-Waydroid-GPUFence (Explicit Sync Timeline Handoff)
+ * Kira-Waydroid-GPUFence (Explicit Sync Timeline Handoff)
  * ------------------------------------------------------------------------- */
 
 int kira_w47_gpufence_init(kira_w47_gpufence_timeline_t *tl,

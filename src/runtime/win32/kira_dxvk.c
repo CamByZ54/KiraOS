@@ -57,7 +57,8 @@ static void write_u32_be(uint8_t *p, uint32_t v) {
 }
 
 static uint32_t rotl32(uint32_t x, unsigned int n) {
-    return (x << n) | (x >> (32U - n));
+    unsigned int shift = n & 31U;
+    return (shift == 0U) ? x : ((x << shift) | (x >> (32U - shift)));
 }
 
 static bool ct_equal_20(const uint8_t a[20], const uint8_t b[20]) {
@@ -70,6 +71,55 @@ static bool ct_equal_20(const uint8_t a[20], const uint8_t b[20]) {
 
 static bool is_shell_metachar(unsigned char c) {
     return c == ';' || c == '|' || c == '&' || c == '$' || c == '`';
+}
+
+static bool path_has_dotdot_segment(const char *path) {
+    if (path == NULL) {
+        return false;
+    }
+    const char *p = path;
+    while (*p != '\0') {
+        while (*p == '/' || *p == '\\') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *seg_start = p;
+        while (*p != '\0' && *p != '/' && *p != '\\') {
+            ++p;
+        }
+        if ((size_t)(p - seg_start) == 2U &&
+            seg_start[0] == '.' && seg_start[1] == '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool path_has_dir_segment_prefix(const char *path,
+                                        const char *seg1,
+                                        const char *seg2) {
+    const char *p = path;
+    while (*p == '/') {
+        ++p;
+    }
+    size_t len1 = strlen(seg1);
+    if (strncmp(p, seg1, len1) != 0 || (p[len1] != '\0' && p[len1] != '/')) {
+        return false;
+    }
+    if (seg2 == NULL) {
+        return true;
+    }
+    p += len1;
+    if (*p != '/') {
+        return false;
+    }
+    while (*p == '/') {
+        ++p;
+    }
+    size_t len2 = strlen(seg2);
+    return strncmp(p, seg2, len2) == 0 && (p[len2] == '\0' || p[len2] == '/');
 }
 
 kira_dxvk_status_t kira_dxvk_validate_env_str(const char *s) {
@@ -180,6 +230,9 @@ kira_dxvk_status_t kira_dxvk_sha1(const uint8_t *data,
         return KIRA_DXVK_ERR_INVALID_ARG;
     }
     if (data == NULL && len > 0U) {
+        return KIRA_DXVK_ERR_INVALID_ARG;
+    }
+    if ((uint64_t)len > (UINT64_MAX / 8ULL)) {
         return KIRA_DXVK_ERR_INVALID_ARG;
     }
 
@@ -417,6 +470,12 @@ kira_dxvk_status_t kira_dxvk_cache_preflight_file(const char *cache_path,
         }
         return path_st;
     }
+    if (path_has_dotdot_segment(cache_path)) {
+        if (out != NULL) {
+            out->status = KIRA_DXVK_ERR_INVALID_VALUE;
+        }
+        return KIRA_DXVK_ERR_INVALID_VALUE;
+    }
 
     int fd = open(cache_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
@@ -595,6 +654,9 @@ kira_dxvk_status_t kira_dxvk_cache_preflight_file(const char *cache_path,
                              cache_path, ts, pid, attempt);
             }
             if (n < 0 || (size_t)n >= sizeof(qpath)) {
+                if (out != NULL) {
+                    out->status = KIRA_DXVK_ERR_BUFFER_TOO_SMALL;
+                }
                 return KIRA_DXVK_ERR_BUFFER_TOO_SMALL;
             }
 
@@ -695,8 +757,12 @@ kira_dxvk_status_t kira_dxvk_cache_builder_add_entry(kira_dxvk_cache_builder_t *
     if (payload_len > (size_t)UINT32_MAX) {
         return KIRA_DXVK_ERR_INVALID_ARG;
     }
-    if (builder->entry_size < KIRA_DXVK_ENTRY_HEADER_SIZE) {
+    if (builder->entry_size < KIRA_DXVK_ENTRY_HEADER_SIZE ||
+        builder->entry_size > KIRA_DXVK_CACHE_MAX_ENTRY_HDR_SIZE) {
         return KIRA_DXVK_ERR_INVALID_HEADER;
+    }
+    if (builder->entry_count == UINT32_MAX) {
+        return KIRA_DXVK_ERR_TABLE_FULL;
     }
 
     size_t needed = (size_t)builder->entry_size;
@@ -888,8 +954,9 @@ static kira_dxvk_status_t apply_typed_field(kira_dxvk_conf_t *conf,
         if (!validate_feature_level(value)) {
             return KIRA_DXVK_ERR_INVALID_VALUE;
         }
+        size_t flen = strlen(value);
         conf->has_max_feature_level = true;
-        snprintf(conf->max_feature_level, sizeof(conf->max_feature_level), "%s", value);
+        memcpy(conf->max_feature_level, value, flen + 1U);
     } else if (strcmp(key, "dxvk.numCompilerThreads") == 0) {
         int32_t v = 0;
         if (!parse_int32_strict(value, &v) || v < 0) {
@@ -947,7 +1014,8 @@ void kira_dxvk_conf_init(kira_dxvk_conf_t *conf) {
 kira_dxvk_status_t kira_dxvk_conf_set(kira_dxvk_conf_t *conf,
                                       const char *key,
                                       const char *value) {
-    if (conf == NULL || key == NULL || value == NULL) {
+    if (conf == NULL || key == NULL || value == NULL ||
+        conf->entry_count > KIRA_DXVK_CONF_MAX_ENTRIES) {
         return KIRA_DXVK_ERR_INVALID_ARG;
     }
 
@@ -965,20 +1033,27 @@ kira_dxvk_status_t kira_dxvk_conf_set(kira_dxvk_conf_t *conf,
         return KIRA_DXVK_ERR_INVALID_VALUE;
     }
 
+    size_t existing_idx = conf->entry_count;
+    for (size_t i = 0U; i < conf->entry_count; ++i) {
+        if (strncmp(conf->entries[i].key, key, KIRA_DXVK_CONF_KEY_MAX) == 0) {
+            existing_idx = i;
+            break;
+        }
+    }
+
+    if (existing_idx == conf->entry_count &&
+        conf->entry_count >= KIRA_DXVK_CONF_MAX_ENTRIES) {
+        return KIRA_DXVK_ERR_TABLE_FULL;
+    }
+
     kira_dxvk_status_t st = apply_typed_field(conf, key, value);
     if (st != KIRA_DXVK_OK) {
         return st;
     }
 
-    for (size_t i = 0U; i < conf->entry_count; ++i) {
-        if (strcmp(conf->entries[i].key, key) == 0) {
-            memcpy(conf->entries[i].value, value, vlen + 1U);
-            return KIRA_DXVK_OK;
-        }
-    }
-
-    if (conf->entry_count >= KIRA_DXVK_CONF_MAX_ENTRIES) {
-        return KIRA_DXVK_ERR_TABLE_FULL;
+    if (existing_idx < conf->entry_count) {
+        memcpy(conf->entries[existing_idx].value, value, vlen + 1U);
+        return KIRA_DXVK_OK;
     }
 
     memcpy(conf->entries[conf->entry_count].key, key, klen + 1U);
@@ -992,6 +1067,10 @@ const char *kira_dxvk_conf_get(const kira_dxvk_conf_t *conf, const char *key) {
         return NULL;
     }
     for (size_t i = 0U; i < conf->entry_count; ++i) {
+        if (strnlen(conf->entries[i].key, KIRA_DXVK_CONF_KEY_MAX) >= KIRA_DXVK_CONF_KEY_MAX ||
+            strnlen(conf->entries[i].value, KIRA_DXVK_CONF_VAL_MAX) >= KIRA_DXVK_CONF_VAL_MAX) {
+            return NULL;
+        }
         if (strcmp(conf->entries[i].key, key) == 0) {
             return conf->entries[i].value;
         }
@@ -1089,6 +1168,11 @@ kira_dxvk_status_t kira_dxvk_conf_parse(const char *text,
             out_conf->error_line = line_no;
             return KIRA_DXVK_ERR_PARSE;
         }
+        if (memchr(text + k_start, '\0', klen) != NULL ||
+            memchr(text + v_start, '\0', vlen) != NULL) {
+            out_conf->error_line = line_no;
+            return KIRA_DXVK_ERR_INVALID_VALUE;
+        }
 
         char key_buf[KIRA_DXVK_CONF_KEY_MAX];
         char val_buf[KIRA_DXVK_CONF_VAL_MAX];
@@ -1120,6 +1204,10 @@ kira_dxvk_status_t kira_dxvk_conf_merge(const kira_dxvk_conf_t *base,
     kira_dxvk_conf_init(&merged);
 
     for (size_t i = 0U; i < base->entry_count; ++i) {
+        if (strnlen(base->entries[i].key, KIRA_DXVK_CONF_KEY_MAX) >= KIRA_DXVK_CONF_KEY_MAX ||
+            strnlen(base->entries[i].value, KIRA_DXVK_CONF_VAL_MAX) >= KIRA_DXVK_CONF_VAL_MAX) {
+            return KIRA_DXVK_ERR_INVALID_VALUE;
+        }
         kira_dxvk_status_t st = kira_dxvk_conf_set(&merged,
                                                    base->entries[i].key,
                                                    base->entries[i].value);
@@ -1129,6 +1217,10 @@ kira_dxvk_status_t kira_dxvk_conf_merge(const kira_dxvk_conf_t *base,
     }
 
     for (size_t i = 0U; i < override_profile->entry_count; ++i) {
+        if (strnlen(override_profile->entries[i].key, KIRA_DXVK_CONF_KEY_MAX) >= KIRA_DXVK_CONF_KEY_MAX ||
+            strnlen(override_profile->entries[i].value, KIRA_DXVK_CONF_VAL_MAX) >= KIRA_DXVK_CONF_VAL_MAX) {
+            return KIRA_DXVK_ERR_INVALID_VALUE;
+        }
         kira_dxvk_status_t st = kira_dxvk_conf_set(&merged,
                                                    override_profile->entries[i].key,
                                                    override_profile->entries[i].value);
@@ -1154,21 +1246,25 @@ kira_dxvk_status_t kira_dxvk_conf_serialize(const kira_dxvk_conf_t *conf,
     out_buf[0] = '\0';
 
     for (size_t i = 0U; i < conf->entry_count; ++i) {
-        size_t klen = strlen(conf->entries[i].key);
-        size_t vlen = strlen(conf->entries[i].value);
-        if (!conf_token_safe(conf->entries[i].key, klen) ||
+        size_t klen = strnlen(conf->entries[i].key, KIRA_DXVK_CONF_KEY_MAX);
+        size_t vlen = strnlen(conf->entries[i].value, KIRA_DXVK_CONF_VAL_MAX);
+        if (klen >= KIRA_DXVK_CONF_KEY_MAX || vlen >= KIRA_DXVK_CONF_VAL_MAX ||
+            !conf_token_safe(conf->entries[i].key, klen) ||
             !conf_token_safe(conf->entries[i].value, vlen)) {
+            out_buf[0] = '\0';
             return KIRA_DXVK_ERR_INVALID_VALUE;
         }
         /* "key = value\n" -> klen + 3 + vlen + 1 */
         size_t line_len = klen + 3U + vlen + 1U;
         if (line_len >= (out_cap - pos)) {
+            out_buf[0] = '\0';
             return KIRA_DXVK_ERR_BUFFER_TOO_SMALL;
         }
 
         int n = snprintf(out_buf + pos, out_cap - pos, "%s = %s\n",
                          conf->entries[i].key, conf->entries[i].value);
         if (n < 0 || (size_t)n != line_len) {
+            out_buf[0] = '\0';
             return KIRA_DXVK_ERR_BUFFER_TOO_SMALL;
         }
         pos += (size_t)n;
@@ -1181,7 +1277,7 @@ kira_dxvk_status_t kira_dxvk_conf_serialize(const kira_dxvk_conf_t *conf,
 }
 
 /* ========================================================================== */
-/* Linux 6.12+ Gaming Sync Mode & Shader-Cache Hardening (RFC-W25-T3)         */
+/* Linux 6.12+ Gaming Sync Mode & Shader-Cache Hardening                      */
 /* ========================================================================== */
 
 kira_dxvk_sync_mode_t kira_dxvk_detect_sync_mode(bool has_ntsync_dev,
@@ -1213,11 +1309,9 @@ int kira_dxvk_validate_cache_dir(const char *dir) {
         return -1;
     }
 
-    const char *p = dir;
-    while (*p == '/') {
-        ++p;
-    }
-    if (strncmp(p, "tmp", 3U) == 0 && (p[3] == '\0' || p[3] == '/')) {
+    if (path_has_dir_segment_prefix(dir, "tmp", NULL) ||
+        path_has_dir_segment_prefix(dir, "var", "tmp") ||
+        path_has_dir_segment_prefix(dir, "dev", "shm")) {
         return -1;
     }
     return 0;

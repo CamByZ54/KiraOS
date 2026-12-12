@@ -165,7 +165,7 @@ static const char *kira_ai_gguf_file_type_name(uint32_t ft) {
 static int kira_ai_inspect_gguf_file_ex(const char *path, gguf_inspect_info_t *out_info) {
     if (!path || !*path) return -1;
 
-    gguf_inspect_info_t info;
+    gguf_inspect_info_t info = {0};
     memset(&info, 0, sizeof(info));
 
     /* Primary path: live mmap + full GGUF v2/v3 parser via kira_gguf_open_mmap() */
@@ -4472,11 +4472,22 @@ static void print_usage(FILE *stream) {
 
 static int kira_ai_selftest_w23_t4_guardrails(void) {
     /* D8: 50 KB truncation to <=4096B + taint_ext + depth-9 reject */
-    static char big_src[51200];
-    static char cap_dst[KIRA_OUTGUARD_MAX_BYTES + 16];
-    memset(big_src, 'A', sizeof(big_src));
+    const size_t big_src_len = 51200U;
+    const size_t cap_dst_len = (size_t)KIRA_OUTGUARD_MAX_BYTES + 16U;
+    char *big_src = calloc(big_src_len, 1U);
+    char *cap_dst = calloc(cap_dst_len, 1U);
+    if (!big_src || !cap_dst) {
+        free(big_src);
+        free(cap_dst);
+        fprintf(stderr, "[kira-ai] W23-T4 D8 KiraOutputGuard selftest failed\n");
+        return -1;
+    }
+    memset(big_src, 'A', big_src_len);
     kira_og_result_t og = {0};
-    if (kira_outguard_cap(big_src, sizeof(big_src), 0, cap_dst, sizeof(cap_dst), &og) != KIRA_OG_TRUNCATED ||
+    int og_rc = kira_outguard_cap(big_src, big_src_len, 0, cap_dst, cap_dst_len, &og);
+    free(big_src);
+    free(cap_dst);
+    if (og_rc != KIRA_OG_TRUNCATED ||
         og.written != KIRA_OUTGUARD_MAX_BYTES || !og.truncated || !og.taint_ext ||
         kira_outguard_check_json_depth("{{{{{{{{{}}}}}}}}}", 18, KIRA_OUTGUARD_MAX_DEPTH) == 0) {
         fprintf(stderr, "[kira-ai] W23-T4 D8 KiraOutputGuard selftest failed\n");
@@ -4636,24 +4647,38 @@ static int kira_ai_selftest_w25_t4_uds_and_receipts(void) {
     wire[KIRA_UDS_FRAME_HDR_SIZE + 5U] ^= 0x01U;
 
     /* 3. E14 >64KiB payload rejection (both encode and decode_hdr) + exact 64KiB pass */
-    static uint8_t max_payload[KIRA_UDS_FRAME_MAX_PAYLOAD];
-    static uint8_t max_wire[KIRA_UDS_FRAME_HDR_SIZE + KIRA_UDS_FRAME_MAX_PAYLOAD];
-    memset(max_payload, 0x5A, sizeof(max_payload));
+    const size_t max_payload_len = (size_t)KIRA_UDS_FRAME_MAX_PAYLOAD;
+    const size_t max_wire_cap = (size_t)KIRA_UDS_FRAME_HDR_SIZE + (size_t)KIRA_UDS_FRAME_MAX_PAYLOAD;
+    uint8_t *max_payload = calloc(max_payload_len, 1U);
+    uint8_t *max_wire = calloc(max_wire_cap, 1U);
+    if (!max_payload || !max_wire) {
+        free(max_payload);
+        free(max_wire);
+        fprintf(stderr, "[kira-ai] W25-T4 E14 >64KiB encode rejection failed\n");
+        return -1;
+    }
+    memset(max_payload, 0x5A, max_payload_len);
     max_payload[0] = 0x00;
-    max_payload[KIRA_UDS_FRAME_MAX_PAYLOAD - 1U] = 0x00;
+    max_payload[max_payload_len - 1U] = 0x00;
     size_t max_wire_len = 0U;
     if (kira_uds_frame_encode(KIRA_UDS_FRAME_REQ, max_payload, KIRA_UDS_FRAME_MAX_PAYLOAD + 1U,
-                              max_wire, sizeof(max_wire), &max_wire_len, NULL) != KIRA_UDS_ERR_TOO_LARGE) {
+                              max_wire, max_wire_cap, &max_wire_len, NULL) != KIRA_UDS_ERR_TOO_LARGE) {
+        free(max_payload);
+        free(max_wire);
         fprintf(stderr, "[kira-ai] W25-T4 E14 >64KiB encode rejection failed\n");
         return -1;
     }
     if (kira_uds_frame_encode(KIRA_UDS_FRAME_REQ, max_payload, KIRA_UDS_FRAME_MAX_PAYLOAD,
-                              max_wire, sizeof(max_wire), &max_wire_len, &enc_hdr) != KIRA_UDS_OK ||
+                              max_wire, max_wire_cap, &max_wire_len, &enc_hdr) != KIRA_UDS_OK ||
         kira_uds_frame_decode(max_wire, max_wire_len, &dec_hdr, NULL, 0U, &decoded_len) != KIRA_UDS_OK ||
         decoded_len != KIRA_UDS_FRAME_MAX_PAYLOAD) {
+        free(max_payload);
+        free(max_wire);
         fprintf(stderr, "[kira-ai] W25-T4 E14 exact 64KiB boundary frame failed\n");
         return -1;
     }
+    free(max_payload);
+    free(max_wire);
 
     uint8_t oversized_hdr[KIRA_UDS_FRAME_HDR_SIZE];
     kira_le32_put(oversized_hdr + 0U, KIRA_UDS_FRAME_MAGIC);

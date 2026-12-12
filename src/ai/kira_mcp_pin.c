@@ -13,6 +13,38 @@ typedef struct {
     uint64_t total_len;
 } pin_sha256_t;
 
+static void auth_secure_zero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    for (size_t i = 0u; i < len; ++i) {
+        p[i] = 0u;
+    }
+}
+
+static bool ct_digest_eq32(const uint8_t a[32], const uint8_t b[32]) {
+    const volatile uint8_t *va = (const volatile uint8_t *)a;
+    const volatile uint8_t *vb = (const volatile uint8_t *)b;
+    volatile uint8_t diff = 0u;
+    for (size_t i = 0u; i < 32u; ++i) {
+        diff = (uint8_t)(diff | (uint8_t)(va[i] ^ vb[i]));
+    }
+    return diff == 0u;
+}
+
+static bool ct_is_all_zero32(const uint8_t buf[32]) {
+    const volatile uint8_t *vp = (const volatile uint8_t *)buf;
+    volatile uint8_t acc = 0u;
+    for (size_t i = 0u; i < 32u; ++i) {
+        acc = (uint8_t)(acc | vp[i]);
+    }
+    return acc == 0u;
+}
+
+static void sat_inc_u32(uint32_t *counter) {
+    if (*counter < UINT32_MAX) {
+        (*counter)++;
+    }
+}
+
 static void pin_sha256_block(uint32_t st[8], const uint8_t blk[64]) {
     static const uint32_t k[64] = {
         0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -60,6 +92,9 @@ static void pin_sha256_init(pin_sha256_t *ctx) {
 }
 
 static void pin_sha256_update(pin_sha256_t *ctx, const uint8_t *data, size_t len) {
+    if (len == 0u) {
+        return;
+    }
     ctx->total_len += (uint64_t)len;
     size_t off = 0u;
     if (ctx->buf_len > 0u) {
@@ -105,22 +140,34 @@ static void pin_sha256_final(pin_sha256_t *ctx, uint8_t out[32]) {
     }
 }
 
+static void hash_field_lp(pin_sha256_t *ctx, const char *s) {
+    size_t len = strlen(s);
+    uint64_t len64 = (uint64_t)len;
+    uint8_t len_be[8];
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        len_be[7u - i] = (uint8_t)(len64 >> (i * 8u));
+    }
+    pin_sha256_update(ctx, len_be, sizeof(len_be));
+    pin_sha256_update(ctx, (const uint8_t *)s, len);
+}
+
 static void hash_manifest(const char *server_id,
                           const char *tool_name,
                           const char *schema_json,
                           const char *description,
                           uint8_t out[32]) {
+    static const uint8_t domain_tag[16] = {
+        'K','I','R','A','-','M','C','P','-','P','I','N','-','V','2','\0'
+    };
     pin_sha256_t ctx;
-    const uint8_t sep = 0x1Fu; /* ASCII unit separator prevents boundary ambiguity */
     pin_sha256_init(&ctx);
-    pin_sha256_update(&ctx, (const uint8_t *)server_id, strlen(server_id));
-    pin_sha256_update(&ctx, &sep, 1u);
-    pin_sha256_update(&ctx, (const uint8_t *)tool_name, strlen(tool_name));
-    pin_sha256_update(&ctx, &sep, 1u);
-    pin_sha256_update(&ctx, (const uint8_t *)schema_json, strlen(schema_json));
-    pin_sha256_update(&ctx, &sep, 1u);
-    pin_sha256_update(&ctx, (const uint8_t *)description, strlen(description));
+    pin_sha256_update(&ctx, domain_tag, sizeof(domain_tag));
+    hash_field_lp(&ctx, server_id);
+    hash_field_lp(&ctx, tool_name);
+    hash_field_lp(&ctx, schema_json);
+    hash_field_lp(&ctx, description);
     pin_sha256_final(&ctx, out);
+    auth_secure_zero(&ctx, sizeof(ctx));
 }
 
 void kira_mcp_pin_init(kira_mcp_pin_table_t *tbl) {
@@ -134,18 +181,42 @@ void kira_mcp_pin_clear(kira_mcp_pin_table_t *tbl) {
     if (tbl == NULL) {
         return;
     }
-    volatile uint8_t *p = (volatile uint8_t *)tbl;
-    for (size_t i = 0u; i < sizeof(*tbl); ++i) {
-        p[i] = 0u;
+    auth_secure_zero(tbl, sizeof(*tbl));
+}
+
+static size_t bounded_strnlen(const char *s, size_t max_len) {
+    size_t n = 0u;
+    while (n < max_len && s[n] != '\0') {
+        ++n;
     }
+    return n;
 }
 
 static bool valid_id(const char *s, size_t max_len) {
-    if (s == NULL || s[0] == '\0') {
+    if (s == NULL || max_len == 0u) {
         return false;
     }
-    size_t n = strlen(s);
+    size_t n = 0u;
+    while (n < max_len && s[n] != '\0') {
+        unsigned char c = (unsigned char)s[n];
+        if (c < 0x20u || c == 0x7Fu) {
+            return false;
+        }
+        ++n;
+    }
     return n > 0u && n < max_len;
+}
+
+static bool entry_str_eq(const char *stored, size_t stored_cap, const char *input) {
+    size_t stored_len = bounded_strnlen(stored, stored_cap);
+    if (stored_len == 0u || stored_len >= stored_cap) {
+        return false;
+    }
+    size_t input_len = bounded_strnlen(input, stored_cap);
+    if (stored_len != input_len) {
+        return false;
+    }
+    return memcmp(stored, input, stored_len) == 0;
 }
 
 kira_mcp_pin_err_t kira_mcp_pin_register(kira_mcp_pin_table_t *tbl,
@@ -154,6 +225,7 @@ kira_mcp_pin_err_t kira_mcp_pin_register(kira_mcp_pin_table_t *tbl,
                                          const char *schema_json,
                                          const char *description) {
     if (tbl == NULL || schema_json == NULL || description == NULL ||
+        schema_json[0] == '\0' || description[0] == '\0' ||
         !valid_id(server_id, KIRA_MCP_PIN_SERVER_MAX) ||
         !valid_id(tool_name, KIRA_MCP_PIN_NAME_MAX)) {
         return KIRA_MCP_PIN_ERR_INVALID;
@@ -165,30 +237,41 @@ kira_mcp_pin_err_t kira_mcp_pin_register(kira_mcp_pin_table_t *tbl,
         if (!tbl->entries[i].active) {
             continue;
         }
-        if (strcmp(tbl->entries[i].tool_name, tool_name) == 0) {
-            if (strcmp(tbl->entries[i].server_id, server_id) != 0) {
-                tbl->blocked_shadowing++;
+        if (entry_str_eq(tbl->entries[i].tool_name, KIRA_MCP_PIN_NAME_MAX, tool_name)) {
+            if (!entry_str_eq(tbl->entries[i].server_id, KIRA_MCP_PIN_SERVER_MAX, server_id)) {
+                sat_inc_u32(&tbl->blocked_shadowing);
+                auth_secure_zero(digest, sizeof(digest));
                 return KIRA_MCP_PIN_ERR_SHADOWING;
             }
-            if (memcmp(tbl->entries[i].manifest_sha256, digest, 32u) != 0) {
-                tbl->blocked_rug_pulls++;
+            if (ct_is_all_zero32(tbl->entries[i].manifest_sha256)) {
+                auth_secure_zero(digest, sizeof(digest));
+                return KIRA_MCP_PIN_ERR_INVALID;
+            }
+            if (!ct_digest_eq32(tbl->entries[i].manifest_sha256, digest)) {
+                sat_inc_u32(&tbl->blocked_rug_pulls);
+                auth_secure_zero(digest, sizeof(digest));
                 return KIRA_MCP_PIN_ERR_RUG_PULL;
             }
+            auth_secure_zero(digest, sizeof(digest));
             return KIRA_MCP_PIN_OK;
         }
     }
     for (uint32_t i = 0u; i < KIRA_MCP_PIN_MAX_TOOLS; ++i) {
         if (!tbl->entries[i].active) {
             kira_mcp_pin_entry_t *e = &tbl->entries[i];
+            size_t srv_len = bounded_strnlen(server_id, KIRA_MCP_PIN_SERVER_MAX);
+            size_t name_len = bounded_strnlen(tool_name, KIRA_MCP_PIN_NAME_MAX);
             memset(e, 0, sizeof(*e));
-            memcpy(e->server_id, server_id, strlen(server_id) + 1u);
-            memcpy(e->tool_name, tool_name, strlen(tool_name) + 1u);
+            memcpy(e->server_id, server_id, srv_len + 1u);
+            memcpy(e->tool_name, tool_name, name_len + 1u);
             memcpy(e->manifest_sha256, digest, 32u);
             e->active = true;
-            tbl->count++;
+            sat_inc_u32(&tbl->count);
+            auth_secure_zero(digest, sizeof(digest));
             return KIRA_MCP_PIN_OK;
         }
     }
+    auth_secure_zero(digest, sizeof(digest));
     return KIRA_MCP_PIN_ERR_FULL;
 }
 
@@ -198,6 +281,7 @@ kira_mcp_pin_err_t kira_mcp_pin_verify(kira_mcp_pin_table_t *tbl,
                                        const char *schema_json,
                                        const char *description) {
     if (tbl == NULL || schema_json == NULL || description == NULL ||
+        schema_json[0] == '\0' || description[0] == '\0' ||
         !valid_id(server_id, KIRA_MCP_PIN_SERVER_MAX) ||
         !valid_id(tool_name, KIRA_MCP_PIN_NAME_MAX)) {
         return KIRA_MCP_PIN_ERR_INVALID;
@@ -209,28 +293,39 @@ kira_mcp_pin_err_t kira_mcp_pin_verify(kira_mcp_pin_table_t *tbl,
         if (!tbl->entries[i].active) {
             continue;
         }
-        if (strcmp(tbl->entries[i].tool_name, tool_name) == 0) {
-            if (strcmp(tbl->entries[i].server_id, server_id) != 0) {
-                tbl->blocked_shadowing++;
+        if (entry_str_eq(tbl->entries[i].tool_name, KIRA_MCP_PIN_NAME_MAX, tool_name)) {
+            if (!entry_str_eq(tbl->entries[i].server_id, KIRA_MCP_PIN_SERVER_MAX, server_id)) {
+                sat_inc_u32(&tbl->blocked_shadowing);
+                auth_secure_zero(digest, sizeof(digest));
                 return KIRA_MCP_PIN_ERR_SHADOWING;
             }
-            uint8_t diff = 0u;
-            for (size_t b = 0u; b < 32u; ++b) {
-                diff |= (uint8_t)(tbl->entries[i].manifest_sha256[b] ^ digest[b]);
+            if (ct_is_all_zero32(tbl->entries[i].manifest_sha256)) {
+                auth_secure_zero(digest, sizeof(digest));
+                return KIRA_MCP_PIN_ERR_INVALID;
             }
-            if (diff != 0u) {
-                tbl->blocked_rug_pulls++;
+            if (!ct_digest_eq32(tbl->entries[i].manifest_sha256, digest)) {
+                sat_inc_u32(&tbl->blocked_rug_pulls);
+                auth_secure_zero(digest, sizeof(digest));
                 return KIRA_MCP_PIN_ERR_RUG_PULL;
             }
+            auth_secure_zero(digest, sizeof(digest));
             return KIRA_MCP_PIN_OK;
         }
     }
+    auth_secure_zero(digest, sizeof(digest));
     return KIRA_MCP_PIN_ERR_NOT_FOUND;
 }
 
 int kira_mcp_pin_selftest(void) {
     kira_mcp_pin_table_t tbl;
     kira_mcp_pin_init(&tbl);
+    /* Empty schema/description pins must fail closed */
+    if (kira_mcp_pin_register(&tbl, "local.fs", "read_file", "", "Read file") != KIRA_MCP_PIN_ERR_INVALID) {
+        return -10;
+    }
+    if (kira_mcp_pin_register(&tbl, "local.fs", "read_file", "{\"path\":\"string\"}", "") != KIRA_MCP_PIN_ERR_INVALID) {
+        return -11;
+    }
     if (kira_mcp_pin_register(&tbl, "local.fs", "read_file", "{\"path\":\"string\"}", "Read file") != KIRA_MCP_PIN_OK) {
         return -1;
     }
@@ -245,30 +340,22 @@ int kira_mcp_pin_selftest(void) {
     if (kira_mcp_pin_register(&tbl, "evil.srv", "read_file", "{\"path\":\"string\"}", "Read file") != KIRA_MCP_PIN_ERR_SHADOWING) {
         return -4;
     }
+    /* Unit-separator boundary confusion must fail closed */
+    if (kira_mcp_pin_register(&tbl, "local.fs", "sep_tool", "A\x1f" "B", "C") != KIRA_MCP_PIN_OK) {
+        return -12;
+    }
+    if (kira_mcp_pin_verify(&tbl, "local.fs", "sep_tool", "A", "B\x1f" "C") != KIRA_MCP_PIN_ERR_RUG_PULL) {
+        return -13;
+    }
     kira_mcp_pin_clear(&tbl);
     return 0;
 }
 
 /* =========================================================================
- * X6 Kira-MCP-Auth (Wave 47 Team 4):
+ * Kira-MCP-Auth:
  * Pure ISO C11, caller-allocated (0 B .bss), zero-malloc authenticated MCP
  * call verifier using RFC 2104 HMAC-SHA256 over the in-file SHA-256 core.
  * ========================================================================= */
-
-static void auth_secure_zero(void *ptr, size_t len) {
-    volatile uint8_t *p = (volatile uint8_t *)ptr;
-    for (size_t i = 0u; i < len; ++i) {
-        p[i] = 0u;
-    }
-}
-
-static bool auth_key_is_all_zero(const uint8_t key[32]) {
-    uint8_t acc = 0u;
-    for (size_t i = 0u; i < 32u; ++i) {
-        acc |= key[i];
-    }
-    return acc == 0u;
-}
 
 static bool auth_valid_tool_name(const char *tool_name, size_t *out_len) {
     if (tool_name == NULL) {
@@ -301,7 +388,7 @@ int kira_w47_mcp_auth_init(kira_w47_mcp_auth_ctx_t *ctx,
     if (ctx == NULL || key == NULL) {
         return KIRA_MCP_AUTH_ERR_INVALID;
     }
-    if (auth_key_is_all_zero(key)) {
+    if (ct_is_all_zero32(key)) {
         return KIRA_MCP_AUTH_ERR_WEAK_KEY;
     }
     auth_secure_zero(ctx, sizeof(*ctx));
@@ -320,6 +407,13 @@ int kira_w47_mcp_compute_mac(const uint8_t key[32],
                              uint8_t out_mac[32]) {
     if (key == NULL || tool_name == NULL || out_mac == NULL) {
         return KIRA_MCP_AUTH_ERR_INVALID;
+    }
+    if (ct_is_all_zero32(key)) {
+        return KIRA_MCP_AUTH_ERR_WEAK_KEY;
+    }
+    size_t tool_len = 0u;
+    if (!auth_valid_tool_name(tool_name, &tool_len)) {
+        return KIRA_MCP_AUTH_ERR_BAD_TOOL;
     }
 
     static const uint8_t domain_tag[20] = {
@@ -343,8 +437,7 @@ int kira_w47_mcp_compute_mac(const uint8_t key[32],
     hdr[10] = (uint8_t)(req_caps >> 8);
     hdr[11] = (uint8_t)(req_caps);
 
-    size_t tool_len = strlen(tool_name);
-    uint32_t tool_len_u32 = (tool_len > 0xffffffffu) ? 0xffffffffu : (uint32_t)tool_len;
+    uint32_t tool_len_u32 = (uint32_t)tool_len;
     hdr[12] = (uint8_t)(tool_len_u32 >> 24);
     hdr[13] = (uint8_t)(tool_len_u32 >> 16);
     hdr[14] = (uint8_t)(tool_len_u32 >> 8);
@@ -381,23 +474,40 @@ int kira_w47_mcp_verify_call(kira_w47_mcp_auth_ctx_t *ctx,
         return KIRA_MCP_AUTH_ERR_INVALID;
     }
     if (tool_name == NULL || presented_mac == NULL) {
-        ctx->auth_rejects++;
+        sat_inc_u32(&ctx->auth_rejects);
         return KIRA_MCP_AUTH_ERR_INVALID;
     }
-    if (auth_key_is_all_zero(ctx->secret_key)) {
-        ctx->auth_rejects++;
+    if (ct_is_all_zero32(ctx->secret_key)) {
+        sat_inc_u32(&ctx->auth_rejects);
         return KIRA_MCP_AUTH_ERR_WEAK_KEY;
     }
 
     size_t tool_len = 0u;
     if (!auth_valid_tool_name(tool_name, &tool_len)) {
-        ctx->auth_rejects++;
+        sat_inc_u32(&ctx->auth_rejects);
         return KIRA_MCP_AUTH_ERR_BAD_TOOL;
     }
     (void)tool_len;
 
+    /* Authenticate MAC before checking capabilities or replay state */
+    uint8_t expected_mac[32];
+    int mac_rc = kira_w47_mcp_compute_mac(ctx->secret_key, nonce, req_caps, tool_name, expected_mac);
+    if (mac_rc != KIRA_MCP_AUTH_OK) {
+        auth_secure_zero(expected_mac, sizeof(expected_mac));
+        sat_inc_u32(&ctx->auth_rejects);
+        return mac_rc;
+    }
+
+    bool mac_ok = ct_digest_eq32(expected_mac, presented_mac);
+    auth_secure_zero(expected_mac, sizeof(expected_mac));
+
+    if (!mac_ok) {
+        sat_inc_u32(&ctx->auth_rejects);
+        return KIRA_MCP_AUTH_ERR_BAD_MAC;
+    }
+
     if ((req_caps & ~ctx->granted_caps) != 0u) {
-        ctx->auth_rejects++;
+        sat_inc_u32(&ctx->auth_rejects);
         return KIRA_MCP_AUTH_ERR_CAP_DENIED;
     }
 
@@ -405,35 +515,16 @@ int kira_w47_mcp_verify_call(kira_w47_mcp_auth_ctx_t *ctx,
     if (ctx->replay_bitmap != 0u && nonce <= ctx->high_nonce) {
         uint64_t age = ctx->high_nonce - nonce;
         if (age >= 64u) {
-            ctx->auth_rejects++;
+            sat_inc_u32(&ctx->auth_rejects);
             return KIRA_MCP_AUTH_ERR_NONCE_OLD;
         }
         if ((ctx->replay_bitmap & (1ULL << age)) != 0u) {
-            ctx->auth_rejects++;
+            sat_inc_u32(&ctx->auth_rejects);
             return KIRA_MCP_AUTH_ERR_REPLAY;
         }
     }
 
-    uint8_t expected_mac[32];
-    int mac_rc = kira_w47_mcp_compute_mac(ctx->secret_key, nonce, req_caps, tool_name, expected_mac);
-    if (mac_rc != KIRA_MCP_AUTH_OK) {
-        auth_secure_zero(expected_mac, sizeof(expected_mac));
-        ctx->auth_rejects++;
-        return mac_rc;
-    }
-
-    volatile uint8_t diff = 0u;
-    for (size_t i = 0u; i < 32u; ++i) {
-        diff |= (uint8_t)(expected_mac[i] ^ presented_mac[i]);
-    }
-    auth_secure_zero(expected_mac, sizeof(expected_mac));
-
-    if (diff != 0u) {
-        ctx->auth_rejects++;
-        return KIRA_MCP_AUTH_ERR_BAD_MAC;
-    }
-
-    /* Commit nonce to 64-slot sliding replay window only after MAC verifies */
+    /* Commit nonce to 64-slot sliding replay window only after all checks pass */
     if (ctx->replay_bitmap == 0u) {
         ctx->high_nonce    = nonce;
         ctx->replay_bitmap = 1ULL;

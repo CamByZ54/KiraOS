@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,8 +44,8 @@ static bool path_join(char *out, size_t out_cap, const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
     bool need_slash = (la > 0 && a[la - 1] != '/');
-    size_t total = la + (need_slash ? 1u : 0u) + lb;
-    if (total >= out_cap) {
+    size_t sep = need_slash ? 1u : 0u;
+    if (la >= out_cap || sep >= out_cap - la || lb >= out_cap - la - sep) {
         return false;
     }
     memcpy(out, a, la);
@@ -105,31 +106,71 @@ static bool has_ascii_control_char(const char *s) {
     return false;
 }
 
-static bool read_small_file(const char *path, char *buf, size_t buf_cap) {
-    if (!path || !buf || buf_cap < 2) {
+static bool has_shell_metachar(const char *s) {
+    if (!s) {
         return false;
     }
-    FILE *fp = fopen(path, "r");
-    if (!fp) {
-        return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; ++p) {
+        unsigned char c = *p;
+        if (c == ';' || c == '|' || c == '&' || c == '$' || c == '`') {
+            return true;
+        }
     }
-    size_t n = fread(buf, 1, buf_cap - 1, fp);
-    fclose(fp);
-    buf[n] = '\0';
-    return n > 0;
+    return false;
 }
 
-static bool read_small_file_at(int dir_fd, const char *name, char *buf, size_t buf_cap) {
-    if (dir_fd < 0 || !name || name[0] == '\0' || !buf || buf_cap < 2) {
+static bool path_has_dotdot_segment(const char *path) {
+    if (!path) {
         return false;
     }
-    int fd = openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
+    const char *p = path;
+    while (*p != '\0') {
+        while (*p == '/' || *p == '\\') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *seg_start = p;
+        while (*p != '\0' && *p != '/' && *p != '\\') {
+            ++p;
+        }
+        if ((size_t)(p - seg_start) == 2u &&
+            seg_start[0] == '.' && seg_start[1] == '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool path_has_dir_segment_prefix(const char *path,
+                                        const char *seg1,
+                                        const char *seg2) {
+    const char *p = path;
+    while (*p == '/') {
+        ++p;
+    }
+    size_t len1 = strlen(seg1);
+    if (strncmp(p, seg1, len1) != 0 || (p[len1] != '\0' && p[len1] != '/')) {
         return false;
     }
+    if (!seg2) {
+        return true;
+    }
+    p += len1;
+    if (*p != '/') {
+        return false;
+    }
+    while (*p == '/') {
+        ++p;
+    }
+    size_t len2 = strlen(seg2);
+    return strncmp(p, seg2, len2) == 0 && (p[len2] == '\0' || p[len2] == '/');
+}
+
+static bool read_fd_small(int fd, char *buf, size_t buf_cap) {
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        close(fd);
         return false;
     }
     size_t total = 0;
@@ -139,7 +180,6 @@ static bool read_small_file_at(int dir_fd, const char *name, char *buf, size_t b
             if (errno == EINTR) {
                 continue;
             }
-            close(fd);
             return false;
         }
         if (n == 0) {
@@ -147,26 +187,71 @@ static bool read_small_file_at(int dir_fd, const char *name, char *buf, size_t b
         }
         total += (size_t)n;
     }
-    close(fd);
     buf[total] = '\0';
     return total > 0;
 }
 
+static bool read_small_file(const char *path, char *buf, size_t buf_cap) {
+    if (!path || !buf || buf_cap < 2) {
+        return false;
+    }
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        return false;
+    }
+    bool ok = read_fd_small(fd, buf, buf_cap);
+    close(fd);
+    return ok;
+}
+
+static bool read_small_file_at(int dir_fd, const char *name, char *buf, size_t buf_cap) {
+    if (dir_fd < 0 || !name || name[0] == '\0' || !buf || buf_cap < 2) {
+        return false;
+    }
+    int fd = openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        return false;
+    }
+    bool ok = read_fd_small(fd, buf, buf_cap);
+    close(fd);
+    return ok;
+}
+
 static bool read_hex_u32_file(const char *path, uint32_t *out_val) {
+    if (!out_val) {
+        return false;
+    }
     char buf[64];
     if (!read_small_file(path, buf, sizeof(buf))) {
         return false;
     }
-    char *endptr = NULL;
-    unsigned long val = strtoul(buf, &endptr, 0);
-    if (endptr == buf) {
+    const char *p = buf;
+    while (*p != '\0' && isspace((unsigned char)*p)) {
+        ++p;
+    }
+    if (*p == '\0' || *p == '-' || *p == '+') {
         return false;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long val = strtoul(p, &endptr, 0);
+    if (errno != 0 || endptr == p || val > (unsigned long)UINT32_MAX) {
+        return false;
+    }
+    while (*endptr != '\0') {
+        if (!isspace((unsigned char)*endptr)) {
+            return false;
+        }
+        ++endptr;
     }
     *out_val = (uint32_t)val;
     return true;
 }
 
 static void read_pci_driver_name(const char *dev_dir, char *out_driver, size_t cap) {
+    if (!dev_dir || !out_driver || cap == 0) {
+        return;
+    }
     char link_path[KIRA_GAMING_PATH_MAX];
     char target[KIRA_GAMING_PATH_MAX];
 
@@ -221,16 +306,90 @@ static bool json_extract_string(const char *json, const char *key,
             if (*p == '\\' && p[1] != '\0') {
                 ++p;
             }
-            if (wi + 1 < out_cap) {
-                out[wi++] = *p;
+            if (wi + 1 >= out_cap) {
+                out[0] = '\0';
+                return false;
             }
+            out[wi++] = *p;
             ++p;
         }
         if (*p == '"') {
             out[wi] = '\0';
             return true;
         }
+        out[0] = '\0';
         return false;
+    }
+    return false;
+}
+
+static bool parse_vulkan_api_version(const char *ver,
+                                     uint32_t *out_major,
+                                     uint32_t *out_minor) {
+    if (!ver || ver[0] == '\0' || !out_major || !out_minor) {
+        return false;
+    }
+    if (!isdigit((unsigned char)ver[0])) {
+        return false;
+    }
+    errno = 0;
+    char *end1 = NULL;
+    unsigned long maj = strtoul(ver, &end1, 10);
+    if (errno != 0 || end1 == ver || *end1 != '.' || maj > 999UL) {
+        return false;
+    }
+    const char *minor_str = end1 + 1;
+    if (!isdigit((unsigned char)minor_str[0])) {
+        return false;
+    }
+    errno = 0;
+    char *end2 = NULL;
+    unsigned long min = strtoul(minor_str, &end2, 10);
+    if (errno != 0 || end2 == minor_str || min > 999UL) {
+        return false;
+    }
+    if (*end2 != '\0' && *end2 != '.') {
+        return false;
+    }
+    *out_major = (uint32_t)maj;
+    *out_minor = (uint32_t)min;
+    return true;
+}
+
+static bool icd_supports_vulkan_1_2(const kira_vulkan_icd_t *icd) {
+    if (!icd || icd->is_software) {
+        return false;
+    }
+    uint32_t maj = 0;
+    uint32_t min = 0;
+    if (!parse_vulkan_api_version(icd->api_version, &maj, &min)) {
+        return false;
+    }
+    return (maj > 1U) || (maj == 1U && min >= 2U);
+}
+
+/* Pre-Gen8 Intel GPUs (Ironlake/Sandy Bridge/Ivy Bridge/Bay Trail/Haswell,
+ * including Pentium G3240 Haswell GT1 0x0402) use Mesa's crocus OpenGL driver
+ * instead of iris and lack full Vulkan 1.2+/DXVK 2.x hardware support. */
+static bool is_legacy_intel_gpu(const kira_gpu_info_t *gpu) {
+    if (!gpu || gpu->vendor != KIRA_GPU_VENDOR_INTEL || gpu->device_id == 0u) {
+        return false;
+    }
+    uint16_t id = gpu->device_id;
+    uint16_t hi8 = (uint16_t)(id & 0xFF00u);
+    uint16_t hi12 = (uint16_t)(id & 0xFFF0u);
+
+    if (id == 0x0042u || id == 0x0046u) {
+        return true; /* Ironlake */
+    }
+    if (hi8 == 0x0100u && id <= 0x016Au) {
+        return true; /* Sandy Bridge / Ivy Bridge */
+    }
+    if (hi12 == 0x0F30u) {
+        return true; /* Valleyview / Bay Trail */
+    }
+    if (hi8 == 0x0400u || hi8 == 0x0A00u || hi8 == 0x0C00u || hi8 == 0x0D00u) {
+        return true; /* Haswell (e.g. Intel HD Graphics / Pentium G3240 0x0402) */
     }
     return false;
 }
@@ -266,8 +425,8 @@ static bool find_binary_in_search_path(const char *search_path,
             memcpy(dir, p, dlen);
             dir[dlen] = '\0';
             if (path_join(candidate, sizeof(candidate), dir, bin_name) &&
-                is_executable_file(candidate)) {
-                str_copy(out_path, out_cap, candidate);
+                is_executable_file(candidate) &&
+                str_copy(out_path, out_cap, candidate)) {
                 return true;
             }
         }
@@ -334,9 +493,14 @@ static bool plan_push_env(kira_launch_plan_t *plan, const char *key, const char 
     if (!plan || !key || !val || plan->env_count >= KIRA_GAMING_MAX_ENV) {
         return false;
     }
+    if (has_ascii_control_char(key) || has_ascii_control_char(val) ||
+        strchr(key, '=') != NULL) {
+        return false;
+    }
+    const size_t cap = sizeof(plan->env[0]);
     size_t kl = strlen(key);
     size_t vl = strlen(val);
-    if (kl + 1u + vl >= sizeof(plan->env[0])) {
+    if (kl == 0 || kl >= cap || vl >= cap - kl - 1u) {
         return false;
     }
     char *dst = plan->env[plan->env_count];
@@ -484,6 +648,9 @@ size_t kira_gaming_scan_vulkan_icds(const char *vulkan_icd_dir,
         if (!path_join(full_path, sizeof(full_path), root, ent->d_name)) {
             continue;
         }
+        if (has_ascii_control_char(full_path)) {
+            continue;
+        }
 
         char json_buf[4096];
         if (!read_small_file_at(dfd, ent->d_name, json_buf, sizeof(json_buf))) {
@@ -492,17 +659,24 @@ size_t kira_gaming_scan_vulkan_icds(const char *vulkan_icd_dir,
 
         char lib_path[KIRA_GAMING_PATH_MAX];
         lib_path[0] = '\0';
-        if (!json_extract_string(json_buf, "library_path", lib_path, sizeof(lib_path))) {
+        if (!json_extract_string(json_buf, "library_path", lib_path, sizeof(lib_path)) ||
+            lib_path[0] == '\0' || has_ascii_control_char(lib_path)) {
             continue;
         }
 
         kira_vulkan_icd_t *icd = &out_icds[count];
         memset(icd, 0, sizeof(*icd));
-        str_copy(icd->filename, sizeof(icd->filename), ent->d_name);
-        str_copy(icd->icd_path, sizeof(icd->icd_path), full_path);
-        str_copy(icd->library_path, sizeof(icd->library_path), lib_path);
-        (void)json_extract_string(json_buf, "api_version",
-                                  icd->api_version, sizeof(icd->api_version));
+        if (!str_copy(icd->filename, sizeof(icd->filename), ent->d_name) ||
+            !str_copy(icd->icd_path, sizeof(icd->icd_path), full_path) ||
+            !str_copy(icd->library_path, sizeof(icd->library_path), lib_path)) {
+            memset(icd, 0, sizeof(*icd));
+            continue;
+        }
+        if (json_extract_string(json_buf, "api_version",
+                                icd->api_version, sizeof(icd->api_version)) &&
+            has_ascii_control_char(icd->api_version)) {
+            icd->api_version[0] = '\0';
+        }
         icd->is_software = is_software_icd(icd->filename, icd->library_path);
         icd->vendor_hint = infer_icd_vendor(icd->filename, icd->library_path);
         count++;
@@ -562,9 +736,10 @@ int kira_gaming_pick_primary_gpu(const kira_gpu_info_t *gpus, size_t count) {
     if (!gpus || count == 0) {
         return -1;
     }
+    size_t limit = (count > (size_t)INT_MAX) ? (size_t)INT_MAX : count;
     int best_idx = 0;
     int best_score = gpu_priority_score(&gpus[0]);
-    for (size_t i = 1; i < count; ++i) {
+    for (size_t i = 1; i < limit; ++i) {
         int s = gpu_priority_score(&gpus[i]);
         if (s > best_score) {
             best_score = s;
@@ -575,17 +750,26 @@ int kira_gaming_pick_primary_gpu(const kira_gpu_info_t *gpus, size_t count) {
 }
 
 int kira_gaming_pick_vulkan_icd(const kira_gaming_env_t *env) {
-    if (!env || env->icd_count == 0) {
+    if (!env || env->icd_count == 0 || env->icd_count > KIRA_GAMING_MAX_ICDS) {
         return -1;
     }
 
     kira_gpu_vendor_t target_vendor = KIRA_GPU_VENDOR_UNKNOWN;
-    if (env->primary_gpu_index >= 0 && (size_t)env->primary_gpu_index < env->gpu_count) {
+    if (env->gpu_count <= KIRA_GAMING_MAX_GPUS &&
+        env->primary_gpu_index >= 0 &&
+        (size_t)env->primary_gpu_index < env->gpu_count) {
         target_vendor = env->gpus[env->primary_gpu_index].vendor;
     }
 
-    /* 1. Prefer hardware ICD matching the primary GPU vendor */
+    /* 1a. Prefer Vulkan 1.2+ hardware ICD matching the primary GPU vendor */
     if (target_vendor != KIRA_GPU_VENDOR_UNKNOWN) {
+        for (size_t i = 0; i < env->icd_count; ++i) {
+            if (env->icds[i].vendor_hint == target_vendor &&
+                icd_supports_vulkan_1_2(&env->icds[i])) {
+                return (int)i;
+            }
+        }
+        /* 1b. Fall back to any hardware ICD matching the primary GPU vendor */
         for (size_t i = 0; i < env->icd_count; ++i) {
             if (!env->icds[i].is_software && env->icds[i].vendor_hint == target_vendor) {
                 return (int)i;
@@ -593,7 +777,14 @@ int kira_gaming_pick_vulkan_icd(const kira_gaming_env_t *env) {
         }
     }
 
-    /* 2. Fall back to any hardware ICD */
+    /* 2a. Fall back to any Vulkan 1.2+ hardware ICD */
+    for (size_t i = 0; i < env->icd_count; ++i) {
+        if (icd_supports_vulkan_1_2(&env->icds[i])) {
+            return (int)i;
+        }
+    }
+
+    /* 2b. Fall back to any hardware ICD */
     for (size_t i = 0; i < env->icd_count; ++i) {
         if (!env->icds[i].is_software) {
             return (int)i;
@@ -638,14 +829,20 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
     if (!env || !req || !out_plan || !req->exe_path || req->exe_path[0] == '\0') {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
+    if (env->gpu_count > KIRA_GAMING_MAX_GPUS ||
+        env->icd_count > KIRA_GAMING_MAX_ICDS) {
+        return KIRA_GAMING_ERR_INVALID_ARG;
+    }
     const size_t max_game_args = sizeof(req->game_args) / sizeof(req->game_args[0]);
     if (req->game_arg_count > max_game_args) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
-    if (has_ascii_control_char(req->exe_path)) {
+    if (has_ascii_control_char(req->exe_path) || path_has_dotdot_segment(req->exe_path)) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
-    if (req->compat_data_dir && has_ascii_control_char(req->compat_data_dir)) {
+    if (req->compat_data_dir &&
+        (has_ascii_control_char(req->compat_data_dir) ||
+         path_has_dotdot_segment(req->compat_data_dir))) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
     for (size_t i = 0; i < req->game_arg_count; ++i) {
@@ -658,24 +855,37 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
     }
 
     memset(out_plan, 0, sizeof(*out_plan));
-    out_plan->gpu_index = env->primary_gpu_index;
+    out_plan->gpu_index = (env->primary_gpu_index >= 0 &&
+                           (size_t)env->primary_gpu_index < env->gpu_count)
+                              ? env->primary_gpu_index
+                              : -1;
     out_plan->icd_index = kira_gaming_pick_vulkan_icd(env);
 
     /* Choose Proton or Wine runner */
-    if (req->prefer_proton && env->tools.has_proton) {
+    bool has_valid_proton = (env->tools.has_proton && env->tools.proton_path[0] != '\0');
+    bool has_valid_wine = (env->tools.has_wine && env->tools.wine_path[0] != '\0');
+    if (req->prefer_proton && has_valid_proton) {
         out_plan->runner = KIRA_RUNNER_PROTON;
-    } else if (env->tools.has_wine) {
+    } else if (has_valid_wine) {
         out_plan->runner = KIRA_RUNNER_WINE;
-    } else if (env->tools.has_proton) {
+    } else if (has_valid_proton) {
         out_plan->runner = KIRA_RUNNER_PROTON;
     } else {
         return KIRA_GAMING_ERR_NO_RUNNER;
     }
 
-    out_plan->uses_gamemode = (req->use_gamemode && env->tools.has_gamemode);
-    out_plan->uses_vulkan = (out_plan->icd_index >= 0 &&
-                             !env->icds[out_plan->icd_index].is_software &&
-                             req->enable_dxvk);
+    const kira_gpu_info_t *primary_gpu = (out_plan->gpu_index >= 0)
+                                             ? &env->gpus[out_plan->gpu_index]
+                                             : NULL;
+    bool legacy_intel = (primary_gpu != NULL && is_legacy_intel_gpu(primary_gpu));
+    bool has_vk12_icd = (out_plan->icd_index >= 0 &&
+                         (size_t)out_plan->icd_index < env->icd_count &&
+                         icd_supports_vulkan_1_2(&env->icds[out_plan->icd_index]));
+
+    out_plan->uses_gamemode = (req->use_gamemode &&
+                               env->tools.has_gamemode &&
+                               env->tools.gamemode_path[0] != '\0');
+    out_plan->uses_vulkan = (req->enable_dxvk && has_vk12_icd && !legacy_intel);
     out_plan->uses_wined3d_fallback = !out_plan->uses_vulkan;
 
     /* Assemble argv */
@@ -720,16 +930,24 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
         }
     }
 
-    if (out_plan->icd_index >= 0 && (size_t)out_plan->icd_index < env->icd_count) {
+    if (out_plan->icd_index >= 0 && (size_t)out_plan->icd_index < env->icd_count &&
+        env->icds[out_plan->icd_index].icd_path[0] != '\0') {
         if (!plan_push_env(out_plan, "VK_ICD_FILENAMES",
                            env->icds[out_plan->icd_index].icd_path)) {
             return KIRA_GAMING_ERR_BUFFER_FULL;
         }
     }
 
-    if (out_plan->uses_wined3d_fallback && out_plan->runner == KIRA_RUNNER_PROTON) {
-        if (!plan_push_env(out_plan, "PROTON_USE_WINED3D", "1")) {
-            return KIRA_GAMING_ERR_BUFFER_FULL;
+    if (out_plan->uses_wined3d_fallback) {
+        if (out_plan->runner == KIRA_RUNNER_PROTON) {
+            if (!plan_push_env(out_plan, "PROTON_USE_WINED3D", "1")) {
+                return KIRA_GAMING_ERR_BUFFER_FULL;
+            }
+        } else {
+            if (!plan_push_env(out_plan, "WINEDLLOVERRIDES", "d3d9,d3d10core,d3d11,dxgi=b") ||
+                !plan_push_env(out_plan, "WINE_D3D_CONFIG", "renderer=gl")) {
+                return KIRA_GAMING_ERR_BUFFER_FULL;
+            }
         }
     }
 
@@ -745,9 +963,8 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
     }
 
     /* GPU vendor-specific optimizations */
-    if (out_plan->gpu_index >= 0 && (size_t)out_plan->gpu_index < env->gpu_count) {
-        const kira_gpu_info_t *gpu = &env->gpus[out_plan->gpu_index];
-        switch (gpu->vendor) {
+    if (primary_gpu != NULL) {
+        switch (primary_gpu->vendor) {
             case KIRA_GPU_VENDOR_NVIDIA:
                 if (!plan_push_env(out_plan, "__NV_PRIME_RENDER_OFFLOAD", "1") ||
                     !plan_push_env(out_plan, "__GLX_VENDOR_LIBRARY_NAME", "nvidia")) {
@@ -767,7 +984,8 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
                 }
                 break;
             case KIRA_GPU_VENDOR_INTEL:
-                if (!plan_push_env(out_plan, "MESA_LOADER_DRIVER_OVERRIDE", "iris")) {
+                if (!plan_push_env(out_plan, "MESA_LOADER_DRIVER_OVERRIDE",
+                                   legacy_intel ? "crocus" : "iris")) {
                     return KIRA_GAMING_ERR_BUFFER_FULL;
                 }
                 break;
@@ -785,7 +1003,9 @@ int kira_gaming_build_launch_plan(const kira_gaming_env_t *env,
 int kira_gaming_format_report(const kira_gaming_env_t *env,
                               char *buf,
                               size_t buf_cap) {
-    if (!env || !buf || buf_cap == 0) {
+    if (!env || !buf || buf_cap == 0 ||
+        env->gpu_count > KIRA_GAMING_MAX_GPUS ||
+        env->icd_count > KIRA_GAMING_MAX_ICDS) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
 
@@ -804,7 +1024,8 @@ int kira_gaming_format_report(const kira_gaming_env_t *env,
         n = snprintf(buf + pos, buf_cap - pos,
                      "  [%zu] %s vendor=%s (0x%04x:0x%04x) class=0x%06x type=%s driver=%s\n",
                      i, g->bdf, kira_gpu_vendor_name(g->vendor),
-                     g->vendor_id, g->device_id, g->class_code,
+                     (unsigned int)g->vendor_id, (unsigned int)g->device_id,
+                     (unsigned int)g->class_code,
                      g->is_3d_controller ? "3D" : "VGA",
                      g->driver[0] ? g->driver : "none");
         if (n < 0 || (size_t)n >= buf_cap - pos) {
@@ -850,7 +1071,9 @@ int kira_gaming_format_report(const kira_gaming_env_t *env,
 int kira_gaming_format_plan(const kira_launch_plan_t *plan,
                             char *buf,
                             size_t buf_cap) {
-    if (!plan || !buf || buf_cap == 0) {
+    if (!plan || !buf || buf_cap == 0 ||
+        plan->env_count > KIRA_GAMING_MAX_ENV ||
+        plan->argc > KIRA_GAMING_MAX_ARGV) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
 
@@ -921,58 +1144,27 @@ int kira_gaming_validate_cache_path(const char *path) {
     if (strstr(path, "..") != NULL) {
         return KIRA_GAMING_ERR_INVALID_ARG;
     }
-    for (const unsigned char *p = (const unsigned char *)path; *p != '\0'; ++p) {
-        unsigned char c = *p;
-        if (c < 0x20u || c == 0x7Fu) {
-            return KIRA_GAMING_ERR_INVALID_ARG;
-        }
-        if (c == ';' || c == '|' || c == '&' || c == '$' || c == '`') {
-            return KIRA_GAMING_ERR_INVALID_ARG;
-        }
+    if (has_ascii_control_char(path) || has_shell_metachar(path)) {
+        return KIRA_GAMING_ERR_INVALID_ARG;
     }
     return KIRA_GAMING_OK;
-}
-
-static bool path_has_dir_prefix(const char *path, const char *prefix) {
-    size_t plen = strlen(prefix);
-    if (strncmp(path, prefix, plen) != 0) {
-        return false;
-    }
-    return (path[plen] == '\0' || path[plen] == '/');
 }
 
 int kira_gaming_validate_shader_cache_path(const char *path) {
     if (!path || path[0] != '/') {
         return -EINVAL;
     }
-    if (has_ascii_control_char(path)) {
+    if (has_ascii_control_char(path) || has_shell_metachar(path)) {
         return -EINVAL;
     }
 
-    const char *norm = path;
-    while (norm[0] == '/' && norm[1] == '/') {
-        ++norm;
-    }
-    if (path_has_dir_prefix(norm, "/tmp") || path_has_dir_prefix(norm, "/var/tmp")) {
+    if (path_has_dir_segment_prefix(path, "tmp", NULL) ||
+        path_has_dir_segment_prefix(path, "var", "tmp")) {
         return -EINVAL;
     }
 
-    const char *p = path;
-    while (*p != '\0') {
-        while (*p == '/') {
-            ++p;
-        }
-        if (*p == '\0') {
-            break;
-        }
-        const char *seg_start = p;
-        while (*p != '\0' && *p != '/') {
-            ++p;
-        }
-        size_t seg_len = (size_t)(p - seg_start);
-        if (seg_len == 2u && seg_start[0] == '.' && seg_start[1] == '.') {
-            return -EINVAL;
-        }
+    if (path_has_dotdot_segment(path)) {
+        return -EINVAL;
     }
 
     struct stat st;
@@ -982,6 +1174,10 @@ int kira_gaming_validate_shader_cache_path(const char *path) {
         }
     } else if (errno == ELOOP) {
         return -ELOOP;
+    }
+
+    if (path_has_dir_segment_prefix(path, "dev", "shm")) {
+        return -EINVAL;
     }
 
     return 0;
@@ -1021,6 +1217,9 @@ int kira_gaming_w29_selftest(void) {
     if (kira_gaming_validate_shader_cache_path("/var/tmp/dxvk_cache") != -EINVAL) {
         return -1;
     }
+    if (kira_gaming_validate_shader_cache_path("/var//tmp/dxvk_cache") != -EINVAL) {
+        return -1;
+    }
     if (kira_gaming_validate_shader_cache_path("/home/kira/.cache/mesa_shader_cache") != 0) {
         return -1;
     }
@@ -1043,9 +1242,17 @@ int kira_gaming_futex_waitv_bounded(const kira_futex_waitv_t *v,
         max_ms == 0U || max_ms > KIRA_FUTEX_WAITV_MAX_MS) {
         return -EINVAL;
     }
+    for (uint32_t i = 0U; i < nr; ++i) {
+        if (v[i].reserved != 0U) {
+            return -EINVAL;
+        }
+    }
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return -errno;
+    }
+    if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L) {
+        return -EOVERFLOW;
     }
     ts.tv_sec += (time_t)(max_ms / 1000U);
     ts.tv_nsec += (long)((max_ms % 1000U) * 1000000UL);
@@ -1055,7 +1262,10 @@ int kira_gaming_futex_waitv_bounded(const kira_futex_waitv_t *v,
     }
     errno = 0;
     long rc = syscall(SYS_futex_waitv, v, nr, 0U, &ts, CLOCK_MONOTONIC);
-    return (rc < 0) ? -errno : (int)rc;
+    if (rc < 0) {
+        return (errno != 0) ? -errno : -EIO;
+    }
+    return (int)rc;
 }
 
 int kira_gaming_w30_selftest(void) {

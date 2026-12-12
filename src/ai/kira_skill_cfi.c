@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -325,7 +326,7 @@ int kira_manifest_pin_selftest(void) {
 }
 
 /* --------------------------------------------------------------------------
- * RFC-W30-T4 J7: KiraMCPOriginGuard (0 B heap, <= 14 KiB static BSS)
+ * KiraMCPOriginGuard (lazily allocated <= 14 KiB state, 0 B static BSS)
  * -------------------------------------------------------------------------- */
 
 #define KIRA_MCP_NS_MAX_LEN      16U
@@ -360,10 +361,21 @@ typedef struct {
     kira_mcp_tool_slot_t tools[KIRA_MCP_MAX_TOOLS];
 } kira_mcp_origin_state_t;
 
-static kira_mcp_origin_state_t g_mcp_origin;
+static kira_mcp_origin_state_t *g_mcp_origin = NULL;
 
-_Static_assert(sizeof(g_mcp_origin) <= 14U * 1024U,
-               "KiraMCPOriginGuard static BSS must remain <= 14 KiB");
+_Static_assert(sizeof(kira_mcp_origin_state_t) <= 14U * 1024U,
+               "KiraMCPOriginGuard state must remain <= 14 KiB");
+_Static_assert(KIRA_MCP_MAX_SERVERS <= 16U,
+               "origin_server_mask is uint16_t");
+_Static_assert(KIRA_MCP_MAX_PARAMS <= 32U,
+               "present_mask is uint32_t");
+
+static kira_mcp_origin_state_t *kira_mcp_origin_ensure(void) {
+    if (g_mcp_origin == NULL) {
+        g_mcp_origin = calloc(1U, sizeof(*g_mcp_origin));
+    }
+    return g_mcp_origin;
+}
 
 static bool is_safe_ns_char(unsigned char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
@@ -436,7 +448,7 @@ static int parse_json_string(const char *s, size_t len, size_t *pos,
                 case 'r':  decoded = '\r'; break;
                 case 't':  decoded = '\t'; break;
                 case 'u': {
-                    if (*pos + 4U > len) {
+                    if (len - *pos < 4U) {
                         return -EINVAL;
                     }
                     int h0 = hex_val((unsigned char)s[*pos]);
@@ -450,17 +462,21 @@ static int parse_json_string(const char *s, size_t len, size_t *pos,
                     uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) |
                                   ((uint32_t)h2 << 4) | (uint32_t)h3;
                     if (out != NULL) {
+                        if (cp == 0U) {
+                            return -EINVAL;
+                        }
                         if (cp < 0x80U) {
-                            if (o + 1U >= out_cap) {
+                            if (o >= out_cap || out_cap - o <= 1U) {
                                 return -ENAMETOOLONG;
                             }
                             out[o++] = (char)cp;
                         } else {
                             /* Preserve non-ASCII code point canonically as \uXXXX */
-                            if (o + 6U >= out_cap) {
+                            if (o >= out_cap || out_cap - o <= 6U) {
                                 return -ENAMETOOLONG;
                             }
-                            int n = snprintf(out + o, out_cap - o, "\\u%04x", cp);
+                            int n = snprintf(out + o, out_cap - o, "\\u%04x",
+                                             (unsigned int)cp);
                             if (n != 6) {
                                 return -EINVAL;
                             }
@@ -473,13 +489,13 @@ static int parse_json_string(const char *s, size_t len, size_t *pos,
                     return -EINVAL;
             }
             if (out != NULL) {
-                if (o + 1U >= out_cap) {
+                if (o >= out_cap || out_cap - o <= 1U) {
                     return -ENAMETOOLONG;
                 }
                 out[o++] = (char)decoded;
             }
         } else if (out != NULL) {
-            if (o + 1U >= out_cap) {
+            if (o >= out_cap || out_cap - o <= 1U) {
                 return -ENAMETOOLONG;
             }
             out[o++] = (char)c;
@@ -562,21 +578,21 @@ static int skip_json_value(const char *s, size_t len, size_t *pos, unsigned dept
         }
     }
     if (c == 't') {
-        if (*pos + 4U <= len && memcmp(s + *pos, "true", 4U) == 0) {
+        if (len - *pos >= 4U && memcmp(s + *pos, "true", 4U) == 0) {
             *pos += 4U;
             return 0;
         }
         return -EINVAL;
     }
     if (c == 'f') {
-        if (*pos + 5U <= len && memcmp(s + *pos, "false", 5U) == 0) {
+        if (len - *pos >= 5U && memcmp(s + *pos, "false", 5U) == 0) {
             *pos += 5U;
             return 0;
         }
         return -EINVAL;
     }
     if (c == 'n') {
-        if (*pos + 4U <= len && memcmp(s + *pos, "null", 4U) == 0) {
+        if (len - *pos >= 4U && memcmp(s + *pos, "null", 4U) == 0) {
             *pos += 4U;
             return 0;
         }
@@ -623,14 +639,18 @@ static int skip_json_value(const char *s, size_t len, size_t *pos, unsigned dept
 }
 
 void kira_mcp_origin_reset(void) {
-    kira_secure_zero(&g_mcp_origin, sizeof(g_mcp_origin));
+    if (g_mcp_origin != NULL) {
+        kira_secure_zero(g_mcp_origin, sizeof(*g_mcp_origin));
+        free(g_mcp_origin);
+        g_mcp_origin = NULL;
+    }
 }
 
 uint64_t kira_mcp_origin_server_epoch(uint8_t server_id) {
-    if (server_id >= KIRA_MCP_MAX_SERVERS) {
+    if (server_id >= KIRA_MCP_MAX_SERVERS || g_mcp_origin == NULL) {
         return 0ULL;
     }
-    return g_mcp_origin.servers[server_id].epoch;
+    return g_mcp_origin->servers[server_id].epoch;
 }
 
 int kira_mcp_origin_register_server(uint8_t server_id,
@@ -662,15 +682,20 @@ int kira_mcp_origin_register_server(uint8_t server_id,
         return -EINVAL;
     }
 
-    kira_mcp_server_slot_t *srv = &g_mcp_origin.servers[server_id];
+    kira_mcp_origin_state_t *state = kira_mcp_origin_ensure();
+    if (state == NULL) {
+        return -ENOMEM;
+    }
+
+    kira_mcp_server_slot_t *srv = &state->servers[server_id];
     bool was_active = (srv->active != 0U);
 
     /* Bump monotonic epoch, wipe prior tools & mark $KSLOT_* handles wiped on reuse. */
     srv->epoch++;
     for (size_t i = 0U; i < KIRA_MCP_MAX_TOOLS; i++) {
-        if (g_mcp_origin.tools[i].active &&
-            g_mcp_origin.tools[i].server_id == server_id) {
-            kira_secure_zero(&g_mcp_origin.tools[i], sizeof(g_mcp_origin.tools[i]));
+        if (state->tools[i].active &&
+            state->tools[i].server_id == server_id) {
+            kira_secure_zero(&state->tools[i], sizeof(state->tools[i]));
         }
     }
     if (was_active) {
@@ -705,7 +730,11 @@ int kira_mcp_origin_register_tool(uint8_t server_id,
     if (server_id >= KIRA_MCP_MAX_SERVERS || bare_name == NULL || bare_name[0] == '\0') {
         return -EINVAL;
     }
-    const kira_mcp_server_slot_t *srv = &g_mcp_origin.servers[server_id];
+    kira_mcp_origin_state_t *state = g_mcp_origin;
+    if (state == NULL) {
+        return -ENOENT;
+    }
+    const kira_mcp_server_slot_t *srv = &state->servers[server_id];
     if (!srv->active) {
         return -ENOENT;
     }
@@ -724,7 +753,7 @@ int kira_mcp_origin_register_tool(uint8_t server_id,
         }
     }
 
-    char canon_buf[84];
+    char canon_buf[84] = {0};
     int n = snprintf(canon_buf, sizeof(canon_buf), "%s::%s", srv->ns_prefix, bare_name);
     if (n < 0 || (size_t)n >= sizeof(canon_buf)) {
         return -ENAMETOOLONG;
@@ -751,7 +780,7 @@ int kira_mcp_origin_register_tool(uint8_t server_id,
     }
 
     /* Sanitize or reject description: UNTRUST rejects any non-ASCII or control bytes. */
-    char clean_desc[sizeof(g_mcp_origin.tools[0].projected_desc)];
+    char clean_desc[sizeof(state->tools[0].projected_desc)];
     memset(clean_desc, 0, sizeof(clean_desc));
     if (desc != NULL) {
         size_t o = 0U;
@@ -773,12 +802,12 @@ int kira_mcp_origin_register_tool(uint8_t server_id,
     /* Reject duplicate canonical tool name and locate a free slot. */
     kira_mcp_tool_slot_t *free_slot = NULL;
     for (size_t i = 0U; i < KIRA_MCP_MAX_TOOLS; i++) {
-        if (g_mcp_origin.tools[i].active) {
-            if (strcmp(g_mcp_origin.tools[i].canonical, canon_buf) == 0) {
+        if (state->tools[i].active) {
+            if (strcmp(state->tools[i].canonical, canon_buf) == 0) {
                 return -EEXIST;
             }
         } else if (free_slot == NULL) {
-            free_slot = &g_mcp_origin.tools[i];
+            free_slot = &state->tools[i];
         }
     }
     if (free_slot == NULL) {
@@ -815,7 +844,12 @@ int kira_mcp_origin_check_dispatch(uint8_t server_id,
         return -EINVAL;
     }
 
-    const kira_mcp_server_slot_t *srv = &g_mcp_origin.servers[server_id];
+    const kira_mcp_origin_state_t *state = g_mcp_origin;
+    if (state == NULL) {
+        return -ENOENT;
+    }
+
+    const kira_mcp_server_slot_t *srv = &state->servers[server_id];
     if (!srv->active) {
         return -ENOENT;
     }
@@ -824,7 +858,7 @@ int kira_mcp_origin_check_dispatch(uint8_t server_id,
     const kira_mcp_tool_slot_t *tool = NULL;
     bool found_other_owner = false;
     for (size_t i = 0U; i < KIRA_MCP_MAX_TOOLS; i++) {
-        const kira_mcp_tool_slot_t *cand = &g_mcp_origin.tools[i];
+        const kira_mcp_tool_slot_t *cand = &state->tools[i];
         if (!cand->active) {
             continue;
         }
@@ -849,8 +883,8 @@ int kira_mcp_origin_check_dispatch(uint8_t server_id,
         }
         for (uint8_t sid = 0U; sid < KIRA_MCP_MAX_SERVERS; sid++) {
             if ((other_mask & (uint16_t)(1U << sid)) != 0U &&
-                g_mcp_origin.servers[sid].active &&
-                g_mcp_origin.servers[sid].trust == (uint8_t)KIRA_MCP_TRUST_UNTRUST) {
+                state->servers[sid].active &&
+                state->servers[sid].trust == (uint8_t)KIRA_MCP_TRUST_UNTRUST) {
                 return -EACCES;
             }
         }
@@ -873,7 +907,7 @@ int kira_mcp_origin_check_dispatch(uint8_t server_id,
         pos++;
     } else {
         for (;;) {
-            char key_buf[KIRA_MCP_JSON_KEY_CAP];
+            char key_buf[KIRA_MCP_JSON_KEY_CAP] = {0};
             if (parse_json_string(args_json, args_len, &pos,
                                   key_buf, sizeof(key_buf)) != 0) {
                 return -EINVAL;
@@ -1110,8 +1144,9 @@ int kira_mcp_origin_w30_selftest(void) {
         return -23;
     }
     if (kira_mcp_origin_server_epoch(1U) != 2ULL ||
-        g_mcp_origin.servers[1].kslot_wiped != 1U ||
-        g_mcp_origin.servers[1].kslot_wipe_gen == 0U) {
+        g_mcp_origin == NULL ||
+        g_mcp_origin->servers[1].kslot_wiped != 1U ||
+        g_mcp_origin->servers[1].kslot_wipe_gen == 0U) {
         return -24;
     }
     if (kira_mcp_origin_check_dispatch(1U, git_canon, k_ok_args,

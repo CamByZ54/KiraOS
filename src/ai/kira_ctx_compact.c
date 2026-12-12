@@ -205,7 +205,8 @@ void kira_ctx_init(kira_ctx_compact_t *ctx, kira_ctx_turn_t *buf,
 }
 
 int kira_ctx_record_turn(kira_ctx_compact_t *ctx, const kira_ctx_turn_t *turn) {
-    if (ctx == NULL || turn == NULL || ctx->turns == NULL || ctx->turn_cap == 0u) {
+    if (ctx == NULL || turn == NULL || ctx->turns == NULL ||
+        ctx->turn_cap == 0u || ctx->turn_count > ctx->turn_cap) {
         return -EINVAL;
     }
 
@@ -254,7 +255,7 @@ int kira_ctx_record_turn(kira_ctx_compact_t *ctx, const kira_ctx_turn_t *turn) {
 }
 
 void kira_ctx_touch_turn(kira_ctx_compact_t *ctx, uint32_t turn_id, uint32_t cur_turn) {
-    if (ctx == NULL || ctx->turns == NULL) {
+    if (ctx == NULL || ctx->turns == NULL || ctx->turn_count > ctx->turn_cap) {
         return;
     }
     for (uint16_t i = 0u; i < ctx->turn_count; ++i) {
@@ -282,7 +283,8 @@ void kira_ctx_compact_step(kira_ctx_compact_t *ctx, uint32_t cur_turn,
     memset(res, 0, sizeof(*res));
     res->kv_invalidate_from_turn = UINT32_MAX;
 
-    if (ctx == NULL || ctx->turns == NULL || ctx->turn_count == 0u) {
+    if (ctx == NULL || ctx->turns == NULL ||
+        ctx->turn_count == 0u || ctx->turn_count > ctx->turn_cap) {
         return;
     }
 

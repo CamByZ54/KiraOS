@@ -140,6 +140,8 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
         return KIRA_MACHO_ERR_MAGIC;
     }
 
+    int err = KIRA_MACHO_OK;
+
     out->slice_offset  = 0;
     out->slice_size    = (uint64_t)len;
     out->magic         = KIRA_MACHO_MAGIC_64;
@@ -153,16 +155,20 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
     out->reserved      = read_u32(buf + 28, be);
 
     if (out->filetype == 0 || out->filetype > KIRA_MACHO_MH_KEXT_BUNDLE) {
-        return KIRA_MACHO_ERR_HEADER;
+        err = KIRA_MACHO_ERR_HEADER;
+        goto fail;
     }
     if (out->ncmds > KIRA_MACHO_MAX_LOAD_CMDS) {
-        return KIRA_MACHO_ERR_LC_BOUNDS;
+        err = KIRA_MACHO_ERR_LC_BOUNDS;
+        goto fail;
     }
     if (!range_ok(KIRA_MACHO_HEADER64_SIZE, out->sizeofcmds, (uint64_t)len)) {
-        return KIRA_MACHO_ERR_LC_BOUNDS;
+        err = KIRA_MACHO_ERR_LC_BOUNDS;
+        goto fail;
     }
     if ((uint64_t)out->ncmds * (uint64_t)KIRA_MACHO_LC_HEADER_SIZE > (uint64_t)out->sizeofcmds) {
-        return KIRA_MACHO_ERR_LC_BOUNDS;
+        err = KIRA_MACHO_ERR_LC_BOUNDS;
+        goto fail;
     }
 
     out->is_pie            = (out->flags & KIRA_MACHO_MH_PIE) != 0U;
@@ -174,7 +180,8 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
 
     for (uint32_t i = 0; i < out->ncmds; i++) {
         if (pos > cmd_end || (cmd_end - pos) < KIRA_MACHO_LC_HEADER_SIZE) {
-            return KIRA_MACHO_ERR_LC_BOUNDS;
+            err = KIRA_MACHO_ERR_LC_BOUNDS;
+            goto fail;
         }
 
         const uint8_t *cmd_ptr = buf + pos;
@@ -182,16 +189,19 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
         uint32_t cmdsize = read_u32(cmd_ptr + 4, be);
 
         if (cmdsize < KIRA_MACHO_LC_HEADER_SIZE) {
-            return KIRA_MACHO_ERR_LC_INVALID;
+            err = KIRA_MACHO_ERR_LC_INVALID;
+            goto fail;
         }
         if (!range_ok((uint64_t)pos, (uint64_t)cmdsize, (uint64_t)cmd_end) ||
             !range_ok((uint64_t)pos, (uint64_t)cmdsize, (uint64_t)len)) {
-            return KIRA_MACHO_ERR_LC_BOUNDS;
+            err = KIRA_MACHO_ERR_LC_BOUNDS;
+            goto fail;
         }
 
         if (is_load_dylib_cmd(cmd) || cmd == KIRA_MACHO_LC_ID_DYLIB) {
             if (cmdsize < KIRA_MACHO_DYLIB_CMD_MIN_SIZE) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             uint32_t name_off = read_u32(cmd_ptr + 8, be);
             kira_macho_dylib_t entry;
@@ -208,7 +218,8 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
                                     entry.path,
                                     sizeof(entry.path));
             if (rc != KIRA_MACHO_OK) {
-                return rc;
+                err = rc;
+                goto fail;
             }
 
             if (cmd == KIRA_MACHO_LC_ID_DYLIB) {
@@ -222,19 +233,22 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
             }
         } else if (cmd == KIRA_MACHO_LC_MAIN) {
             if (cmdsize < KIRA_MACHO_MAIN_CMD_SIZE) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             uint64_t entryoff  = read_u64(cmd_ptr + 8, be);
             uint64_t stacksize = read_u64(cmd_ptr + 16, be);
             if (entryoff >= (uint64_t)len) {
-                return KIRA_MACHO_ERR_MAIN_BOUNDS;
+                err = KIRA_MACHO_ERR_MAIN_BOUNDS;
+                goto fail;
             }
             out->has_main  = true;
             out->entryoff  = entryoff;
             out->stacksize = stacksize;
         } else if (cmd == KIRA_MACHO_LC_SEGMENT_64) {
             if (cmdsize < KIRA_MACHO_SEG64_CMD_MIN_SIZE) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             kira_macho_segment_t seg;
             memset(&seg, 0, sizeof(seg));
@@ -252,14 +266,17 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
             /* Validate section array fits inside cmdsize */
             uint64_t sects_bytes = (uint64_t)seg.nsects * (uint64_t)KIRA_MACHO_SECT64_SIZE;
             if (!range_ok(KIRA_MACHO_SEG64_CMD_MIN_SIZE, sects_bytes, (uint64_t)cmdsize)) {
-                return KIRA_MACHO_ERR_SEG_BOUNDS;
+                err = KIRA_MACHO_ERR_SEG_BOUNDS;
+                goto fail;
             }
             /* Validate virtual and file ranges against overflow and slice bounds */
             if (seg.vmsize > UINT64_MAX - seg.vmaddr) {
-                return KIRA_MACHO_ERR_SEG_BOUNDS;
+                err = KIRA_MACHO_ERR_SEG_BOUNDS;
+                goto fail;
             }
             if (!range_ok(seg.fileoff, seg.filesize, (uint64_t)len)) {
-                return KIRA_MACHO_ERR_SEG_BOUNDS;
+                err = KIRA_MACHO_ERR_SEG_BOUNDS;
+                goto fail;
             }
 
             if ((seg.initprot & (KIRA_MACHO_VM_PROT_WRITE | KIRA_MACHO_VM_PROT_EXECUTE)) ==
@@ -273,13 +290,15 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
             }
         } else if (cmd == KIRA_MACHO_LC_UUID) {
             if (cmdsize < KIRA_MACHO_UUID_CMD_SIZE) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             memcpy(out->uuid, cmd_ptr + 8, 16);
             out->has_uuid = true;
         } else if (cmd == KIRA_MACHO_LC_LOAD_DYLINKER) {
             if (cmdsize < 12U) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             uint32_t name_off = read_u32(cmd_ptr + 8, be);
             int rc = extract_lc_str(cmd_ptr,
@@ -289,17 +308,20 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
                                     out->dylinker,
                                     sizeof(out->dylinker));
             if (rc != KIRA_MACHO_OK) {
-                return rc;
+                err = rc;
+                goto fail;
             }
             out->has_dylinker = true;
         } else if (cmd == KIRA_MACHO_LC_CODE_SIGNATURE) {
             if (cmdsize < KIRA_MACHO_LINKEDIT_CMD_SIZE) {
-                return KIRA_MACHO_ERR_LC_INVALID;
+                err = KIRA_MACHO_ERR_LC_INVALID;
+                goto fail;
             }
             uint32_t dataoff  = read_u32(cmd_ptr + 8, be);
             uint32_t datasize = read_u32(cmd_ptr + 12, be);
             if (!range_ok(dataoff, datasize, (uint64_t)len)) {
-                return KIRA_MACHO_ERR_LC_BOUNDS;
+                err = KIRA_MACHO_ERR_LC_BOUNDS;
+                goto fail;
             }
             out->has_code_signature = true;
             out->codesig_offset     = dataoff;
@@ -310,6 +332,10 @@ int kira_macho_parse_slice(const uint8_t *buf, size_t len, kira_macho_slice_t *o
     }
 
     return KIRA_MACHO_OK;
+
+fail:
+    memset(out, 0, sizeof(*out));
+    return err;
 }
 
 static int parse_fat_container(const uint8_t *buf,
@@ -378,24 +404,26 @@ static int parse_fat_container(const uint8_t *buf,
         }
     }
 
-    out->format      = is_fat64 ? KIRA_MACHO_FMT_FAT64 : KIRA_MACHO_FMT_FAT32;
-    out->is_fat      = true;
-    out->slice_count = nfat_arch;
-
     for (uint32_t i = 0; i < nfat_arch; i++) {
         int rc = kira_macho_parse_slice(buf + (size_t)descs[i].offset,
                                         (size_t)descs[i].size,
                                         &out->slices[i]);
         if (rc != KIRA_MACHO_OK) {
+            memset(out, 0, sizeof(*out));
             return rc;
         }
         if (out->slices[i].cputype != descs[i].cputype) {
+            memset(out, 0, sizeof(*out));
             return KIRA_MACHO_ERR_FAT_MISMATCH;
         }
         out->slices[i].slice_offset = descs[i].offset;
         out->slices[i].slice_size   = descs[i].size;
         out->slices[i].slice_align  = descs[i].align;
     }
+
+    out->format      = is_fat64 ? KIRA_MACHO_FMT_FAT64 : KIRA_MACHO_FMT_FAT32;
+    out->is_fat      = true;
+    out->slice_count = nfat_arch;
 
     return KIRA_MACHO_OK;
 }
@@ -510,7 +538,8 @@ bool kira_macho_has_dylib(const kira_macho_slice_t *slice, const char *name_subs
         return false;
     }
     for (uint32_t i = 0; i < slice->dylib_count && i < KIRA_MACHO_MAX_DYLIBS; i++) {
-        if (strstr(slice->dylibs[i].path, name_substr) != NULL) {
+        if (memchr(slice->dylibs[i].path, '\0', sizeof(slice->dylibs[i].path)) != NULL &&
+            strstr(slice->dylibs[i].path, name_substr) != NULL) {
             return true;
         }
     }

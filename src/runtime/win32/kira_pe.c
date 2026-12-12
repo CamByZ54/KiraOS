@@ -237,7 +237,10 @@ static void parse_delay_import_directory(const uint8_t *buf, size_t len, kira_pe
         }
         /* Bit 0 of grAttrs indicates RVA-based delay load descriptor (v2) */
         uint32_t name_rva = name_val;
-        if ((attrs & 1U) == 0U && (uint64_t)name_val >= info->image_base) {
+        if ((attrs & 1U) == 0U) {
+            if ((uint64_t)name_val < info->image_base) {
+                continue;
+            }
             uint64_t delta = (uint64_t)name_val - info->image_base;
             if (delta > 0xFFFFFFFFULL) {
                 continue;
@@ -299,7 +302,7 @@ bool kira_pe_rva_to_offset(const kira_pe_info_t *info, uint32_t rva, size_t *out
             }
             size_t raw_off = (size_t)s->raw_offset;
             size_t delta_sz = (size_t)delta;
-            if (raw_off + delta_sz < raw_off) {
+            if (delta_sz > SIZE_MAX - raw_off) {
                 return false;
             }
             *out_offset = raw_off + delta_sz;
@@ -516,43 +519,54 @@ int kira_pe_parse(const uint8_t *buf, size_t len, kira_pe_info_t *out) {
         return KIRA_PE_ERR_SECTIONS;
     }
 
-    size_t to_store = (size_t)out->section_count_raw;
+    size_t raw_sections = (size_t)out->section_count_raw;
+    size_t to_store = raw_sections;
     if (to_store > KIRA_PE_MAX_SECTIONS) {
         to_store = KIRA_PE_MAX_SECTIONS;
     }
-    out->section_count = to_store;
+    out->section_count = 0U;
 
-    for (size_t i = 0U; i < to_store; i++) {
+    for (size_t i = 0U; i < raw_sections; i++) {
         size_t entry = sec_off + i * 40U;
-        kira_pe_section_t *s = &out->sections[i];
-        memcpy(s->name, buf + entry, 8U);
-        s->name[8]          = '\0';
-        s->virtual_size     = rd_u32_le(buf, entry + 8U);
-        s->virtual_address  = rd_u32_le(buf, entry + 12U);
-        s->raw_size         = rd_u32_le(buf, entry + 16U);
-        s->raw_offset       = rd_u32_le(buf, entry + 20U);
-        s->characteristics  = rd_u32_le(buf, entry + 36U);
+        uint32_t virtual_size    = rd_u32_le(buf, entry + 8U);
+        uint32_t virtual_address = rd_u32_le(buf, entry + 12U);
+        uint32_t raw_size        = rd_u32_le(buf, entry + 16U);
+        uint32_t raw_offset      = rd_u32_le(buf, entry + 20U);
+        uint32_t characteristics = rd_u32_le(buf, entry + 36U);
 
         /* Reject virtual or raw section ranges that wrap 32-bit space or exceed file */
-        if (s->virtual_address > UINT32_MAX - s->virtual_size) {
+        uint32_t vspan = (raw_size > virtual_size) ? raw_size : virtual_size;
+        if (virtual_address > UINT32_MAX - vspan) {
             return KIRA_PE_ERR_SECTIONS;
         }
-        if (s->raw_size > 0U &&
-            (s->raw_offset > UINT32_MAX - s->raw_size ||
-             !range_ok(len, (size_t)s->raw_offset, (size_t)s->raw_size))) {
+        if (raw_size > 0U &&
+            (raw_offset > UINT32_MAX - raw_size ||
+             !range_ok(len, (size_t)raw_offset, (size_t)raw_size))) {
             return KIRA_PE_ERR_SECTIONS;
         }
 
-        if (strcmp(s->name, ".text") == 0) {
-            out->has_text_section = true;
-        } else if (strcmp(s->name, ".rdata") == 0) {
-            out->has_rdata_section = true;
-        } else if (strcmp(s->name, ".rsrc") == 0) {
-            out->has_rsrc_section = true;
-        } else if (strcmp(s->name, ".idata") == 0) {
-            out->has_idata_section = true;
+        if (i < to_store) {
+            kira_pe_section_t *s = &out->sections[i];
+            memcpy(s->name, buf + entry, 8U);
+            s->name[8]         = '\0';
+            s->virtual_size    = virtual_size;
+            s->virtual_address = virtual_address;
+            s->raw_size        = raw_size;
+            s->raw_offset      = raw_offset;
+            s->characteristics = characteristics;
+
+            if (strcmp(s->name, ".text") == 0) {
+                out->has_text_section = true;
+            } else if (strcmp(s->name, ".rdata") == 0) {
+                out->has_rdata_section = true;
+            } else if (strcmp(s->name, ".rsrc") == 0) {
+                out->has_rsrc_section = true;
+            } else if (strcmp(s->name, ".idata") == 0) {
+                out->has_idata_section = true;
+            }
         }
     }
+    out->section_count = to_store;
 
     /* 6. Parse Import & Delay-Import Tables for Graphics API detection */
     parse_import_directory(buf, len, out);
@@ -570,7 +584,10 @@ int kira_pe_parse_file(const char *path, kira_pe_info_t *out) {
     }
     memset(out, 0, sizeof(*out));
 
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
         return KIRA_PE_ERR_IO;
     }
@@ -584,7 +601,8 @@ int kira_pe_parse_file(const char *path, kira_pe_info_t *out) {
         close(fd);
         return KIRA_PE_ERR_IO;
     }
-    if ((uint64_t)st.st_size > (uint64_t)KIRA_PE_MAX_FILE_SIZE) {
+    if ((uint64_t)st.st_size > (uint64_t)KIRA_PE_MAX_FILE_SIZE ||
+        (uint64_t)st.st_size > (uint64_t)SIZE_MAX) {
         close(fd);
         return KIRA_PE_ERR_TOO_LARGE;
     }
@@ -722,16 +740,17 @@ size_t kira_pe_format_gfx_apis(uint32_t gfx_api_mask, char *out_buf, size_t out_
         { KIRA_PE_GFX_DDRAW,  "DirectDraw" }
     };
 
+    out_buf[0] = '\0';
     if (gfx_api_mask == KIRA_PE_GFX_NONE) {
         int n = snprintf(out_buf, out_cap, "None");
         if (n < 0) {
+            out_buf[0] = '\0';
             return 0U;
         }
         return ((size_t)n >= out_cap) ? (out_cap - 1U) : (size_t)n;
     }
 
     size_t pos = 0U;
-    out_buf[0] = '\0';
     for (size_t i = 0U; i < sizeof(table) / sizeof(table[0]); i++) {
         if ((gfx_api_mask & table[i].bit) == 0U) {
             continue;

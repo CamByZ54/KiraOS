@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#define KIRA_IPA_INFO_PLIST_MAX_BYTES (4U * 1024U * 1024U)
+
 /* Little-endian / big-endian integer readers */
 static uint16_t rd_le16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -74,6 +76,10 @@ int kira_ipa_is_safe_entry(const uint8_t *name, size_t len) {
         }
         if (c == '/') {
             size_t comp_len = i - comp_start;
+            /* Reject empty internal path segments ("//") */
+            if (i < len && comp_len == 0U) {
+                return 0;
+            }
             if (comp_len == 2 && name[comp_start] == '.' && name[comp_start + 1] == '.') {
                 return 0;
             }
@@ -153,7 +159,7 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
     for (;;) {
         if (rd_le32(buf + pos) == KIRA_IPA_ZIP_SIG_EOCD) {
             uint16_t comment_len = rd_le16(buf + pos + 20U);
-            if (pos + 22U + (size_t)comment_len == len) {
+            if ((size_t)comment_len == (len - pos - 22U)) {
                 total_entries = rd_le16(buf + pos + 10U);
                 cd_size = rd_le32(buf + pos + 12U);
                 cd_offset = rd_le32(buf + pos + 16U);
@@ -177,11 +183,6 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
         return KIRA_IPA_ERR_BAD_ZIP;
     }
 
-    out->valid_zip = true;
-    out->entry_count = total_entries;
-    out->cd_offset = cd_offset;
-    out->cd_size = cd_size;
-
     cd_cursor = (size_t)cd_offset;
     cd_end = (size_t)cd_offset + (size_t)cd_size;
 
@@ -200,9 +201,11 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
         size_t rest_len = 0;
 
         if (cd_end - cd_cursor < 46U) {
+            memset(out, 0, sizeof(*out));
             return KIRA_IPA_ERR_BAD_ZIP;
         }
         if (rd_le32(buf + cd_cursor) != KIRA_IPA_ZIP_SIG_CDFH) {
+            memset(out, 0, sizeof(*out));
             return KIRA_IPA_ERR_BAD_ZIP;
         }
 
@@ -215,6 +218,7 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
         lfh_off   = rd_le32(buf + cd_cursor + 42U);
 
         if (cd_end - cd_cursor - 46U < (size_t)fname_len + (size_t)extra_len + (size_t)cmt_len) {
+            memset(out, 0, sizeof(*out));
             return KIRA_IPA_ERR_BAD_ZIP;
         }
         next_cursor = cd_cursor + 46U + (size_t)fname_len + (size_t)extra_len + (size_t)cmt_len;
@@ -222,7 +226,12 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
 
         /* Strict fail-closed Zip-Slip rejection on EVERY entry */
         if (!kira_ipa_is_safe_entry(fname, fname_len)) {
+            memset(out, 0, sizeof(*out));
             return KIRA_IPA_ERR_ZIP_SLIP;
+        }
+        if ((size_t)lfh_off >= len || (method == 0U && comp_sz != uncomp_sz)) {
+            memset(out, 0, sizeof(*out));
+            return KIRA_IPA_ERR_BAD_ZIP;
         }
 
         if (parse_payload_entry(fname, fname_len, app_name, sizeof(app_name), &rest, &rest_len)) {
@@ -232,6 +241,12 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
             }
             if (strcmp(out->app_name, app_name) == 0 && rest_len > 0) {
                 if (rest_len == 10U && memcmp(rest, "Info.plist", 10U) == 0) {
+                    if (out->has_info_plist ||
+                        uncomp_sz > KIRA_IPA_INFO_PLIST_MAX_BYTES ||
+                        comp_sz > KIRA_IPA_INFO_PLIST_MAX_BYTES) {
+                        memset(out, 0, sizeof(*out));
+                        return KIRA_IPA_ERR_BAD_ZIP;
+                    }
                     out->has_info_plist = true;
                     memcpy(out->info_plist_path, fname, fname_len);
                     out->info_plist_path[fname_len] = '\0';
@@ -263,6 +278,16 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
         cd_cursor = next_cursor;
     }
 
+    if (cd_cursor != cd_end) {
+        memset(out, 0, sizeof(*out));
+        return KIRA_IPA_ERR_BAD_ZIP;
+    }
+
+    out->valid_zip = true;
+    out->entry_count = total_entries;
+    out->cd_offset = cd_offset;
+    out->cd_size = cd_size;
+
     if (!found_payload) {
         return KIRA_IPA_ERR_NO_PAYLOAD;
     }
@@ -278,7 +303,10 @@ int kira_ipa_scan_buffer(const uint8_t *buf, size_t len, kira_ipa_info_t *out) {
 int kira_ipa_get_stored_payload(const uint8_t *buf, size_t len,
                                 uint32_t lfh_offset, uint32_t expected_size,
                                 const uint8_t **out_data, size_t *out_len) {
+    uint16_t gp_flags;
     uint16_t method;
+    uint32_t lfh_comp_sz;
+    uint32_t lfh_uncomp_sz;
     uint16_t fname_len;
     uint16_t extra_len;
     size_t data_off;
@@ -286,6 +314,9 @@ int kira_ipa_get_stored_payload(const uint8_t *buf, size_t len,
     if (!buf || !out_data || !out_len) {
         return KIRA_IPA_ERR_ARGS;
     }
+    *out_data = NULL;
+    *out_len = 0U;
+
     if ((size_t)lfh_offset > len || len - (size_t)lfh_offset < 30U) {
         return KIRA_IPA_ERR_TRUNCATED;
     }
@@ -293,16 +324,29 @@ int kira_ipa_get_stored_payload(const uint8_t *buf, size_t len,
         return KIRA_IPA_ERR_BAD_ZIP;
     }
 
-    method    = rd_le16(buf + lfh_offset + 8U);
-    fname_len = rd_le16(buf + lfh_offset + 26U);
-    extra_len = rd_le16(buf + lfh_offset + 28U);
+    gp_flags      = rd_le16(buf + lfh_offset + 6U);
+    method        = rd_le16(buf + lfh_offset + 8U);
+    lfh_comp_sz   = rd_le32(buf + lfh_offset + 18U);
+    lfh_uncomp_sz = rd_le32(buf + lfh_offset + 22U);
+    fname_len     = rd_le16(buf + lfh_offset + 26U);
+    extra_len     = rd_le16(buf + lfh_offset + 28U);
+    if ((gp_flags & 0x0001U) != 0U) {
+        return KIRA_IPA_ERR_BAD_ZIP;
+    }
     if (method != 0U) {
         return KIRA_IPA_ERR_COMPRESSED;
+    }
+    if ((lfh_comp_sz != 0U && lfh_comp_sz != expected_size) ||
+        (lfh_uncomp_sz != 0U && lfh_uncomp_sz != expected_size)) {
+        return KIRA_IPA_ERR_BAD_ZIP;
     }
 
     data_off = (size_t)lfh_offset + 30U;
     if ((size_t)fname_len + (size_t)extra_len > len - data_off) {
         return KIRA_IPA_ERR_TRUNCATED;
+    }
+    if (fname_len > 0U && !kira_ipa_is_safe_entry(buf + data_off, fname_len)) {
+        return KIRA_IPA_ERR_ZIP_SLIP;
     }
     data_off += (size_t)fname_len + (size_t)extra_len;
     if ((size_t)expected_size > len - data_off) {
@@ -441,6 +485,7 @@ int kira_ipa_inspect_macho(const uint8_t *buf, size_t len,
         bool fat64 = (magic_be == KIRA_IPA_FAT_MAGIC_64);
         uint32_t nfat = rd_be32(buf + 4U);
         size_t entry_sz = fat64 ? 32U : 20U;
+        uint64_t min_slice_off;
         uint32_t i;
 
         if (nfat == 0U || nfat > KIRA_IPA_MAX_FAT_ARCHS) {
@@ -450,6 +495,7 @@ int kira_ipa_inspect_macho(const uint8_t *buf, size_t len,
             return KIRA_IPA_ERR_TRUNCATED;
         }
 
+        min_slice_off = 8U + (uint64_t)nfat * (uint64_t)entry_sz;
         out->is_fat = true;
         for (i = 0; i < nfat; i++) {
             const uint8_t *e = buf + 8U + (size_t)i * entry_sz;
@@ -457,11 +503,19 @@ int kira_ipa_inspect_macho(const uint8_t *buf, size_t len,
             uint64_t slice_sz  = fat64 ? rd_be64(e + 16U) : (uint64_t)rd_be32(e + 12U);
             int rc;
 
+            if (slice_off < min_slice_off) {
+                memset(out, 0, sizeof(*out));
+                return KIRA_IPA_ERR_MACHO_INVALID;
+            }
             if (slice_off > (uint64_t)len || slice_sz > (uint64_t)len - slice_off) {
+                memset(out, 0, sizeof(*out));
                 return KIRA_IPA_ERR_TRUNCATED;
             }
             rc = inspect_macho_slice(buf + (size_t)slice_off, (size_t)slice_sz, out);
             if (rc != KIRA_IPA_OK) {
+                if (rc != KIRA_IPA_ERR_FAIRPLAY_ENCRYPTED) {
+                    memset(out, 0, sizeof(*out));
+                }
                 return rc;
             }
         }
@@ -572,6 +626,9 @@ int kira_ipa_selftest(void) {
     if (kira_ipa_is_safe_entry(nul_path, sizeof(nul_path)) != 0) {
         return -4;
     }
+    if (kira_ipa_is_safe_entry((const uint8_t *)"Payload//Demo.app/Info.plist", 28) != 0) {
+        return -13;
+    }
 
     /* 2. FairPlay encrypted Mach-O 64-bit fail-closed check */
     {
@@ -648,6 +705,13 @@ int kira_ipa_selftest(void) {
         }
         if (!info.has_info_plist || !info.has_executable || strcmp(info.app_name, "App") != 0) {
             return -12;
+        }
+
+        /* Oversized Info.plist must fail closed with zeroed output */
+        wr_le32(zip + 20U, KIRA_IPA_INFO_PLIST_MAX_BYTES + 1U);
+        wr_le32(zip + 24U, KIRA_IPA_INFO_PLIST_MAX_BYTES + 1U);
+        if (kira_ipa_scan_buffer(zip, off, &info) != KIRA_IPA_ERR_BAD_ZIP || info.valid_zip) {
+            return -14;
         }
     }
 

@@ -63,7 +63,7 @@ static int hex_val(char c) {
 }
 
 static int parse_hex4(json_parser_t *p, uint32_t *out) {
-    if (p->pos + 4U > p->len) {
+    if (p->len - p->pos < 4U) {
         return KIRA_PWA_ERR_MALFORMED_JSON;
     }
     uint32_t val = 0;
@@ -84,7 +84,7 @@ static int append_byte(char *dst, size_t cap, size_t *len, char c) {
         (*len)++;
         return KIRA_PWA_OK;
     }
-    if (*len + 1U >= cap) {
+    if (cap == 0U || *len >= cap - 1U) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
     dst[*len] = c;
@@ -170,7 +170,7 @@ static int parse_string(json_parser_t *p, char *dst, size_t cap, bool reject_nul
                     uint32_t cp = u1;
                     if (u1 >= 0xD800U && u1 <= 0xDBFFU) {
                         /* High surrogate: must be followed by \uXXXX low surrogate. */
-                        if (p->pos + 2U > p->len ||
+                        if (p->len - p->pos < 2U ||
                             p->src[p->pos] != '\\' ||
                             p->src[p->pos + 1U] != 'u') {
                             return KIRA_PWA_ERR_MALFORMED_JSON;
@@ -257,7 +257,7 @@ static int parse_number(json_parser_t *p) {
 }
 
 static int parse_literal(json_parser_t *p, const char *lit, size_t lit_len) {
-    if (p->pos + lit_len > p->len) {
+    if (p->len - p->pos < lit_len) {
         return KIRA_PWA_ERR_MALFORMED_JSON;
     }
     if (memcmp(p->src + p->pos, lit, lit_len) != 0) {
@@ -398,7 +398,7 @@ static bool is_shell_metachar(unsigned char c) {
 static bool has_shell_or_control_chars(const char *s) {
     for (size_t i = 0U; s[i] != '\0'; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x20U || c == 0x7FU || is_shell_metachar(c)) {
+        if ((c < 0x20U && c != '\t') || c == 0x7FU || is_shell_metachar(c)) {
             return true;
         }
     }
@@ -413,8 +413,93 @@ static bool has_unsafe_url_chars(const char *s) {
         if (c <= 0x20U || c >= 0x7FU || c == '\\' || is_shell_metachar(c)) {
             return true;
         }
+        /* Validate percent-encoding and block encoded control chars, DEL, and backslash. */
+        if (c == '%') {
+            int hi = (s[i + 1U] != '\0') ? hex_val(s[i + 1U]) : -1;
+            int lo = (hi >= 0 && s[i + 2U] != '\0') ? hex_val(s[i + 2U]) : -1;
+            if (hi < 0 || lo < 0) {
+                return true;
+            }
+            unsigned int decoded = ((unsigned int)hi << 4U) | (unsigned int)lo;
+            if (decoded < 0x20U || decoded == 0x7FU || decoded == '\\') {
+                return true;
+            }
+            i += 2U;
+        }
     }
     return false;
+}
+
+static bool validate_ipv6_literal(const char *start, const char *end) {
+    if (start >= end) {
+        return false;
+    }
+    size_t groups = 0U;
+    bool has_colon = false;
+    bool has_double_colon = false;
+    const char *p = start;
+
+    if (*p == ':') {
+        if (p + 1 >= end || p[1] != ':') {
+            return false;
+        }
+        has_colon = true;
+        has_double_colon = true;
+        p += 2;
+        if (p == end) {
+            return true; /* "::" */
+        }
+    }
+
+    while (p < end) {
+        size_t hex_digits = 0U;
+        while (p < end && isxdigit((unsigned char)*p)) {
+            hex_digits++;
+            if (hex_digits > 4U) {
+                return false;
+            }
+            p++;
+        }
+        if (hex_digits == 0U) {
+            return false;
+        }
+        groups++;
+        if (groups > 8U) {
+            return false;
+        }
+        if (p == end) {
+            break;
+        }
+        if (*p != ':') {
+            return false;
+        }
+        has_colon = true;
+        p++;
+        if (p == end) {
+            return false; /* trailing single ':' */
+        }
+        if (*p == ':') {
+            if (has_double_colon) {
+                return false;
+            }
+            has_double_colon = true;
+            p++;
+            if (p == end) {
+                break; /* trailing "::" */
+            }
+            if (*p == ':') {
+                return false; /* ":::" */
+            }
+        }
+    }
+
+    if (!has_colon) {
+        return false;
+    }
+    if (has_double_colon) {
+        return groups < 8U;
+    }
+    return groups == 8U;
 }
 
 static const char *validate_optional_port(const char *p) {
@@ -463,6 +548,58 @@ static bool has_dotdot_path_segment(const char *path, size_t len) {
     return false;
 }
 
+static bool is_pct_encoded_byte(const char *s, size_t len, size_t idx, unsigned char target) {
+    if (len - idx < 3U || s[idx] != '%') {
+        return false;
+    }
+    int hi = hex_val(s[idx + 1U]);
+    int lo = hex_val(s[idx + 2U]);
+    if (hi < 0 || lo < 0) {
+        return false;
+    }
+    return (((unsigned int)hi << 4U) | (unsigned int)lo) == (unsigned int)target;
+}
+
+static bool has_dotdot_url_path_segment(const char *path, size_t len) {
+    size_t i = 0U;
+    while (i < len) {
+        while (i < len) {
+            if (path[i] == '/') {
+                i++;
+            } else if (is_pct_encoded_byte(path, len, i, '/')) {
+                i += 3U;
+            } else {
+                break;
+            }
+        }
+        size_t dot_count = 0U;
+        bool all_dots = true;
+        size_t seg_chars = 0U;
+        while (i < len) {
+            if (path[i] == '/' || is_pct_encoded_byte(path, len, i, '/')) {
+                break;
+            }
+            if (path[i] == '.') {
+                dot_count++;
+                seg_chars++;
+                i++;
+            } else if (is_pct_encoded_byte(path, len, i, '.')) {
+                dot_count++;
+                seg_chars++;
+                i += 3U;
+            } else {
+                all_dots = false;
+                seg_chars++;
+                i++;
+            }
+        }
+        if (all_dots && seg_chars == 2U && dot_count == 2U) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool url_path_has_dotdot(const char *after_authority) {
     if (*after_authority != '/') {
         return false;
@@ -473,18 +610,25 @@ static bool url_path_has_dotdot(const char *after_authority) {
            after_authority[path_len] != '#') {
         path_len++;
     }
-    return has_dotdot_path_segment(after_authority, path_len);
+    return has_dotdot_url_path_segment(after_authority, path_len);
 }
 
 static int validate_contained_path(const char *path) {
     if (path == NULL || path[0] != '/' || path[1] == '\0') {
         return KIRA_PWA_ERR_UNSAFE_VALUE;
     }
+    bool has_non_slash = false;
     for (size_t i = 0U; path[i] != '\0'; i++) {
         unsigned char c = (unsigned char)path[i];
         if (c <= 0x20U || c >= 0x7FU || c == '\\' || is_shell_metachar(c)) {
             return KIRA_PWA_ERR_UNSAFE_VALUE;
         }
+        if (c != '/') {
+            has_non_slash = true;
+        }
+    }
+    if (!has_non_slash) {
+        return KIRA_PWA_ERR_UNSAFE_VALUE;
     }
     if (has_dotdot_path_segment(path, strlen(path))) {
         return KIRA_PWA_ERR_UNSAFE_VALUE;
@@ -519,13 +663,10 @@ int kira_pwa_validate_url(const char *url) {
             /* IPv6 literal authority */
             const char *close_b = auth + 1U;
             while (close_b < end && *close_b != ']') {
-                unsigned char c = (unsigned char)*close_b;
-                if (!isxdigit(c) && c != ':') {
-                    return KIRA_PWA_ERR_UNSAFE_VALUE;
-                }
                 close_b++;
             }
-            if (close_b == auth + 1U || close_b >= end || *close_b != ']') {
+            if (close_b >= end || *close_b != ']' ||
+                !validate_ipv6_literal(auth + 1U, close_b)) {
                 return KIRA_PWA_ERR_UNSAFE_VALUE;
             }
             after_host = close_b + 1U;
@@ -537,13 +678,17 @@ int kira_pwa_validate_url(const char *url) {
                 if (!isalnum(c) && c != '.' && c != '-') {
                     return KIRA_PWA_ERR_UNSAFE_VALUE;
                 }
-                if (c == '.' && host_end > auth && *(host_end - 1) == '.') {
-                    return KIRA_PWA_ERR_UNSAFE_VALUE;
+                if (host_end > auth) {
+                    char prev = *(host_end - 1);
+                    if ((c == '.' && (prev == '.' || prev == '-')) ||
+                        (c == '-' && prev == '.')) {
+                        return KIRA_PWA_ERR_UNSAFE_VALUE;
+                    }
                 }
                 host_end++;
             }
             size_t host_len = (size_t)(host_end - auth);
-            if (host_len == 0U ||
+            if (host_len == 0U || host_len > 253U ||
                 auth[0] == '.' || auth[0] == '-' ||
                 auth[host_len - 1U] == '.' || auth[host_len - 1U] == '-') {
                 return KIRA_PWA_ERR_UNSAFE_VALUE;
@@ -671,6 +816,21 @@ static bool parse_validated_url(const char *url, pwa_parsed_url_t *out) {
     return true;
 }
 
+static bool same_origin(const pwa_parsed_url_t *a, const pwa_parsed_url_t *b) {
+    if (a->is_https != b->is_https ||
+        a->port != b->port ||
+        a->host_len != b->host_len) {
+        return false;
+    }
+    for (size_t i = 0U; i < a->host_len; i++) {
+        if (tolower((unsigned char)a->host[i]) !=
+            tolower((unsigned char)b->host[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool kira_pwa_validate_scope_match(const char *start_url, const char *scope) {
     if (start_url == NULL || scope == NULL) {
         return false;
@@ -683,17 +843,8 @@ bool kira_pwa_validate_scope_match(const char *start_url, const char *scope) {
         return false;
     }
 
-    if (start_u.is_https != scope_u.is_https ||
-        start_u.port != scope_u.port ||
-        start_u.host_len != scope_u.host_len) {
+    if (!same_origin(&start_u, &scope_u)) {
         return false;
-    }
-
-    for (size_t i = 0U; i < start_u.host_len; i++) {
-        if (tolower((unsigned char)start_u.host[i]) !=
-            tolower((unsigned char)scope_u.host[i])) {
-            return false;
-        }
     }
 
     if (start_u.path_len < scope_u.path_len) {
@@ -786,7 +937,7 @@ int kira_pwa_resolve_profile_dir(const char *profile_root,
     }
 
     size_t id_len = strlen(profile_id);
-    if (root_len + 1U + id_len >= out_cap) {
+    if (root_len >= out_cap || id_len >= out_cap - root_len - 1U) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
 
@@ -927,6 +1078,9 @@ int kira_pwa_parse_json(const char *json, size_t json_len, kira_pwa_manifest_t *
             } else if (strcmp(key, "short_name") == 0) {
                 rc = parse_string(&p, tmp.short_name, sizeof(tmp.short_name), true);
                 if (rc != KIRA_PWA_OK) return rc;
+                if (has_shell_or_control_chars(tmp.short_name)) {
+                    return KIRA_PWA_ERR_UNSAFE_VALUE;
+                }
                 tmp.has_short_name = true;
             } else if (strcmp(key, "start_url") == 0) {
                 rc = parse_string(&p, tmp.start_url, sizeof(tmp.start_url), true);
@@ -1055,7 +1209,7 @@ int kira_pwa_parse_file(const char *path, kira_pwa_manifest_t *out) {
 /* Safely appends raw text to a bounded command buffer. */
 static int cmd_append_raw(char *dst, size_t cap, size_t *pos, const char *s) {
     size_t slen = strlen(s);
-    if (*pos + slen >= cap) {
+    if (cap == 0U || *pos >= cap || slen >= cap - *pos) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
     memcpy(dst + *pos, s, slen);
@@ -1085,6 +1239,7 @@ static int cmd_append_quoted(char *dst, size_t cap, size_t *pos, const char *arg
 /*
  * Resolves and strictly validates a PWA start_url or scope URL.
  * Allows only https://, http://localhost, http://127.0.0.1, or http://[::1].
+ * Enforces same-origin confinement when origin_url is provided.
  */
 static int resolve_and_validate_url(const char *start_url,
                                     const char *origin_url,
@@ -1102,6 +1257,15 @@ static int resolve_and_validate_url(const char *start_url,
         int rc = kira_pwa_validate_url(start_url);
         if (rc != KIRA_PWA_OK) {
             return rc;
+        }
+        if (origin_url != NULL && origin_url[0] != '\0') {
+            pwa_parsed_url_t target_u;
+            pwa_parsed_url_t orig_u;
+            if (!parse_validated_url(start_url, &target_u) ||
+                !parse_validated_url(origin_url, &orig_u) ||
+                !same_origin(&target_u, &orig_u)) {
+                return KIRA_PWA_ERR_UNSAFE_VALUE;
+            }
         }
         size_t len = strlen(start_url);
         if (len >= out_cap) {
@@ -1127,14 +1291,14 @@ static int resolve_and_validate_url(const char *start_url,
         }
     }
 
-    /* Reject path traversal segments in relative URLs. */
+    /* Reject path traversal segments (raw or percent-encoded) in relative URLs. */
     size_t rel_path_len = 0U;
     while (start_url[rel_path_len] != '\0' &&
            start_url[rel_path_len] != '?' &&
            start_url[rel_path_len] != '#') {
         rel_path_len++;
     }
-    if (has_dotdot_path_segment(start_url, rel_path_len)) {
+    if (has_dotdot_url_path_segment(start_url, rel_path_len)) {
         return KIRA_PWA_ERR_UNSAFE_VALUE;
     }
 
@@ -1143,7 +1307,13 @@ static int resolve_and_validate_url(const char *start_url,
         return KIRA_PWA_ERR_UNSAFE_VALUE;
     }
 
-    size_t orig_len = strlen(origin_url);
+    /* Strip any query/fragment and trailing slashes from origin_url before joining. */
+    size_t orig_len = 0U;
+    while (origin_url[orig_len] != '\0' &&
+           origin_url[orig_len] != '?' &&
+           origin_url[orig_len] != '#') {
+        orig_len++;
+    }
     while (orig_len > 0U && origin_url[orig_len - 1U] == '/') {
         orig_len--;
     }
@@ -1155,8 +1325,9 @@ static int resolve_and_validate_url(const char *start_url,
     bool need_slash = (rel[0] != '/');
 
     size_t rel_len = strlen(rel);
-    size_t total = orig_len + (need_slash ? 1U : 0U) + rel_len;
-    if (total >= out_cap) {
+    size_t slash_len = need_slash ? 1U : 0U;
+    if (orig_len >= out_cap || slash_len >= out_cap - orig_len ||
+        rel_len >= out_cap - orig_len - slash_len) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
 
@@ -1208,7 +1379,8 @@ static int argv_push(kira_pwa_argv_t *out, const char *arg) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
     size_t len = strlen(arg);
-    if (out->storage_used + len + 1U > sizeof(out->storage)) {
+    if (out->storage_used >= sizeof(out->storage) ||
+        len >= sizeof(out->storage) - out->storage_used) {
         return KIRA_PWA_ERR_OVERFLOW;
     }
     char *dst = out->storage + out->storage_used;
@@ -1228,7 +1400,8 @@ int kira_pwa_build_argv(const kira_pwa_manifest_t *manifest,
     if (!manifest->has_start_url) {
         return KIRA_PWA_ERR_INVALID_MANIFEST;
     }
-    if (manifest->has_name && has_shell_or_control_chars(manifest->name)) {
+    if ((manifest->has_name && has_shell_or_control_chars(manifest->name)) ||
+        (manifest->has_short_name && has_shell_or_control_chars(manifest->short_name))) {
         return KIRA_PWA_ERR_UNSAFE_VALUE;
     }
 
@@ -1316,9 +1489,16 @@ int kira_pwa_build_argv(const kira_pwa_manifest_t *manifest,
             while (root_len > 1U && profile_root[root_len - 1U] == '/') {
                 root_len--;
             }
-            if (strncmp(profile_dir, profile_root, root_len) != 0 ||
-                profile_dir[root_len] != '/' ||
-                profile_dir[root_len + 1U] == '\0') {
+            if (root_len <= 1U ||
+                strncmp(profile_dir, profile_root, root_len) != 0 ||
+                profile_dir[root_len] != '/') {
+                return KIRA_PWA_ERR_UNSAFE_VALUE;
+            }
+            const char *child = profile_dir + root_len + 1U;
+            while (*child == '/') {
+                child++;
+            }
+            if (*child == '\0' || (child[0] == '.' && (child[1] == '\0' || child[1] == '/'))) {
                 return KIRA_PWA_ERR_UNSAFE_VALUE;
             }
         }
@@ -1497,14 +1677,18 @@ static bool validate_strict_profile_dir(const char *profile_dir) {
     if (strstr(profile_dir, "..") != NULL) {
         return false;
     }
+    bool has_non_slash = false;
     for (size_t i = 0U; profile_dir[i] != '\0'; i++) {
         unsigned char c = (unsigned char)profile_dir[i];
         if (c <= 0x20U || c >= 0x7FU || is_chromium_cmd_shell_meta(c) ||
             c == '?' || c == '~' || c == '[' || c == ']' || c == '#') {
             return false;
         }
+        if (c != '/') {
+            has_non_slash = true;
+        }
     }
-    return true;
+    return has_non_slash;
 }
 
 int kira_pwa_build_chromium_cmd(const char *https_url,
@@ -1580,7 +1764,7 @@ int kira_pwa_probe_fscrypt_v2(const char *profile_dir, kira_pwa_fscrypt_status_t
     }
     (void)close(dir_fd);
 
-    uint64_t magic = (uint64_t)st.f_type;
+    uint64_t magic = (uint64_t)(unsigned long)st.f_type;
     out->lacros_disabled = true;
     out->crosvm_disabled = true;
     out->fs_magic = magic;

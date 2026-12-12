@@ -22,6 +22,36 @@ static inline float kvq_bits_to_f32(uint32_t u) {
     return x;
 }
 
+static inline int8_t kvq_round_clamp_i8(float scaled, float raw_val) {
+    if (!isfinite(scaled)) {
+        if (raw_val == 0.0f) {
+            return (int8_t)0;
+        }
+        return (raw_val < 0.0f) ? (int8_t)-127 : (int8_t)127;
+    }
+    if (scaled >= KIRA_KVQ_I8_MAX) {
+        return (int8_t)127;
+    }
+    if (scaled <= -KIRA_KVQ_I8_MAX) {
+        return (int8_t)-127;
+    }
+    long q = lrintf(scaled);
+    if (q > 127L) {
+        q = 127L;
+    } else if (q < -127L) {
+        q = -127L;
+    }
+    return (int8_t)q;
+}
+
+static inline int kvq_pt_is_valid(const kira_kvq_page_table_t *pt) {
+    return pt != NULL &&
+           pt->initialized != 0u &&
+           pt->num_blocks > 0u && pt->num_blocks <= KIRA_KVQ_MAX_BLOCKS &&
+           pt->num_pages > 0u && pt->num_pages <= KIRA_KVQ_MAX_PAGES &&
+           pt->block_elems > 0u && pt->block_elems <= KIRA_KVQ_BLOCK_MAX_ELEMS;
+}
+
 static uint16_t kvq_f32_to_f16(float x) {
     uint32_t u = kvq_f32_to_bits(x);
     uint32_t sign = (u >> 16) & 0x8000u;
@@ -224,6 +254,7 @@ int kira_kvq_quantize_q8_0(const float *in,
                            size_t n,
                            kira_kvq_q8_0_block_t *out) {
     if (in == NULL || out == NULL || n == 0u ||
+        n > (SIZE_MAX / sizeof(float)) ||
         (n % KIRA_KVQ_Q8_0_BLOCK_SIZE) != 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
@@ -273,13 +304,7 @@ int kira_kvq_quantize_q8_0(const float *in,
 
         out[b].f16_scale = h_scale;
         for (size_t i = 0u; i < KIRA_KVQ_Q8_0_BLOCK_SIZE; ++i) {
-            int32_t q = (int32_t)lrintf(blk[i] * inv_d);
-            if (q > 127) {
-                q = 127;
-            } else if (q < -127) {
-                q = -127;
-            }
-            out[b].qs[i] = (int8_t)q;
+            out[b].qs[i] = kvq_round_clamp_i8(blk[i] * inv_d, blk[i]);
         }
     }
 
@@ -290,6 +315,7 @@ int kira_kvq_dequantize_q8_0(const kira_kvq_q8_0_block_t *in,
                              size_t n,
                              float *out) {
     if (in == NULL || out == NULL || n == 0u ||
+        n > (SIZE_MAX / sizeof(float)) ||
         (n % KIRA_KVQ_Q8_0_BLOCK_SIZE) != 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
@@ -319,7 +345,8 @@ int kira_kvq_quant_i8(const float *src,
                       size_t n,
                       int8_t *dst,
                       float *out_scale) {
-    if (src == NULL || dst == NULL || out_scale == NULL || n == 0u) {
+    if (src == NULL || dst == NULL || out_scale == NULL ||
+        n == 0u || n > (SIZE_MAX / sizeof(float))) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -349,14 +376,7 @@ int kira_kvq_quant_i8(const float *src,
     }
 
     for (size_t i = 0u; i < n; ++i) {
-        float scaled = src[i] * inv_scale;
-        int32_t q = (int32_t)lrintf(scaled);
-        if (q > 127) {
-            q = 127;
-        } else if (q < -127) {
-            q = -127;
-        }
-        dst[i] = (int8_t)q;
+        dst[i] = kvq_round_clamp_i8(src[i] * inv_scale, src[i]);
     }
 
     *out_scale = scale;
@@ -367,7 +387,8 @@ int kira_kvq_dequant_i8(const int8_t *src,
                         size_t n,
                         float scale,
                         float *dst) {
-    if (src == NULL || dst == NULL || n == 0u) {
+    if (src == NULL || dst == NULL ||
+        n == 0u || n > (SIZE_MAX / sizeof(float))) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (!isfinite(scale)) {
@@ -390,7 +411,8 @@ int kira_kvq_quant_i8_per_head(const float *src,
         num_heads == 0u || head_dim == 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
-    if (head_dim > SIZE_MAX / num_heads) {
+    if (num_heads > (SIZE_MAX / sizeof(float)) ||
+        head_dim > (SIZE_MAX / sizeof(float)) / num_heads) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -420,7 +442,8 @@ int kira_kvq_dequant_i8_per_head(const int8_t *src,
         num_heads == 0u || head_dim == 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
-    if (head_dim > SIZE_MAX / num_heads) {
+    if (num_heads > (SIZE_MAX / sizeof(float)) ||
+        head_dim > (SIZE_MAX / sizeof(float)) / num_heads) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -444,7 +467,8 @@ int kira_kvq_quant_fp8(const float *src,
                        size_t n,
                        uint8_t *dst,
                        float *out_scale) {
-    if (src == NULL || dst == NULL || n == 0u) {
+    if (src == NULL || dst == NULL ||
+        n == 0u || n > (SIZE_MAX / sizeof(float))) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -498,7 +522,8 @@ int kira_kvq_dequant_fp8(const uint8_t *src,
                          size_t n,
                          float scale,
                          float *dst) {
-    if (src == NULL || dst == NULL || n == 0u) {
+    if (src == NULL || dst == NULL ||
+        n == 0u || n > (SIZE_MAX / sizeof(float))) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (!isfinite(scale)) {
@@ -520,7 +545,8 @@ int kira_kvq_quant_fp8_per_head(const float *src,
     if (src == NULL || dst == NULL || num_heads == 0u || head_dim == 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
-    if (head_dim > SIZE_MAX / num_heads) {
+    if (num_heads > (SIZE_MAX / sizeof(float)) ||
+        head_dim > (SIZE_MAX / sizeof(float)) / num_heads) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -549,7 +575,8 @@ int kira_kvq_dequant_fp8_per_head(const uint8_t *src,
     if (src == NULL || dst == NULL || num_heads == 0u || head_dim == 0u) {
         return KIRA_KVQ_ERR_ARGS;
     }
-    if (head_dim > SIZE_MAX / num_heads) {
+    if (num_heads > (SIZE_MAX / sizeof(float)) ||
+        head_dim > (SIZE_MAX / sizeof(float)) / num_heads) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -576,7 +603,9 @@ float kira_kvq_dot_f32_i8(const float *q,
                           const int8_t *k_i8,
                           size_t n,
                           float k_scale) {
-    if (q == NULL || k_i8 == NULL || n == 0u || !isfinite(k_scale)) {
+    if (q == NULL || k_i8 == NULL || n == 0u ||
+        n > (SIZE_MAX / sizeof(float)) ||
+        !isfinite(k_scale) || k_scale == 0.0f) {
         return 0.0f;
     }
 
@@ -591,7 +620,9 @@ float kira_kvq_dot_f32_fp8(const float *q,
                            const uint8_t *k_fp8,
                            size_t n,
                            float k_scale) {
-    if (q == NULL || k_fp8 == NULL || n == 0u || !isfinite(k_scale)) {
+    if (q == NULL || k_fp8 == NULL || n == 0u ||
+        n > (SIZE_MAX / sizeof(float)) ||
+        !isfinite(k_scale) || k_scale == 0.0f) {
         return 0.0f;
     }
 
@@ -629,7 +660,7 @@ int kira_kvq_pt_init(kira_kvq_page_table_t *pt,
 
 int kira_kvq_pt_alloc_block(kira_kvq_page_table_t *pt,
                             uint32_t *out_block_id) {
-    if (pt == NULL || !pt->initialized || out_block_id == NULL) {
+    if (!kvq_pt_is_valid(pt) || out_block_id == NULL) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (pt->free_blocks == 0u) {
@@ -652,7 +683,7 @@ int kira_kvq_pt_alloc_block(kira_kvq_page_table_t *pt,
 
 int kira_kvq_pt_retain_block(kira_kvq_page_table_t *pt,
                              uint32_t block_id) {
-    if (pt == NULL || !pt->initialized) {
+    if (!kvq_pt_is_valid(pt)) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (block_id >= pt->num_blocks) {
@@ -673,7 +704,7 @@ int kira_kvq_pt_retain_block(kira_kvq_page_table_t *pt,
 
 int kira_kvq_pt_release_block(kira_kvq_page_table_t *pt,
                               uint32_t block_id) {
-    if (pt == NULL || !pt->initialized) {
+    if (!kvq_pt_is_valid(pt)) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (block_id >= pt->num_blocks) {
@@ -698,7 +729,7 @@ int kira_kvq_pt_release_block(kira_kvq_page_table_t *pt,
 int kira_kvq_pt_map_page(kira_kvq_page_table_t *pt,
                          uint32_t page_id,
                          uint32_t block_id) {
-    if (pt == NULL || !pt->initialized) {
+    if (!kvq_pt_is_valid(pt)) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (page_id >= pt->num_pages || block_id >= pt->num_blocks) {
@@ -731,7 +762,7 @@ int kira_kvq_pt_map_page(kira_kvq_page_table_t *pt,
 
 int kira_kvq_pt_unmap_page(kira_kvq_page_table_t *pt,
                            uint32_t page_id) {
-    if (pt == NULL || !pt->initialized) {
+    if (!kvq_pt_is_valid(pt)) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (page_id >= pt->num_pages) {
@@ -756,8 +787,9 @@ int kira_kvq_pt_quant_block(kira_kvq_page_table_t *pt,
                             kira_kvq_format_t fmt,
                             const float *src,
                             size_t n) {
-    if (pt == NULL || !pt->initialized || src == NULL ||
-        n == 0u || n > (size_t)pt->block_elems) {
+    if (!kvq_pt_is_valid(pt) || src == NULL ||
+        n == 0u || n > (size_t)pt->block_elems ||
+        n > sizeof(pt->blocks[0].data)) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (block_id >= pt->num_blocks) {
@@ -781,11 +813,13 @@ int kira_kvq_pt_quant_block(kira_kvq_page_table_t *pt,
             return KIRA_KVQ_ERR_ARGS;
         }
         size_t num_q8 = n / KIRA_KVQ_Q8_0_BLOCK_SIZE;
+        kira_kvq_q8_0_block_t tmp[KIRA_KVQ_BLOCK_MAX_ELEMS / KIRA_KVQ_Q8_0_BLOCK_SIZE];
         size_t bytes = num_q8 * sizeof(kira_kvq_q8_0_block_t);
-        if (bytes > sizeof(blk->data)) {
+        if (num_q8 > (sizeof(tmp) / sizeof(tmp[0])) ||
+            bytes > sizeof(blk->data) ||
+            bytes > sizeof(tmp)) {
             return KIRA_KVQ_ERR_ARGS;
         }
-        kira_kvq_q8_0_block_t tmp[KIRA_KVQ_BLOCK_MAX_ELEMS / KIRA_KVQ_Q8_0_BLOCK_SIZE];
         rc = kira_kvq_quantize_q8_0(src, n, tmp);
         if (rc == KIRA_KVQ_OK) {
             memcpy(blk->data, tmp, bytes);
@@ -809,7 +843,7 @@ int kira_kvq_pt_dequant_page(const kira_kvq_page_table_t *pt,
                              float *dst,
                              size_t dst_cap,
                              size_t *out_n) {
-    if (pt == NULL || !pt->initialized || dst == NULL) {
+    if (!kvq_pt_is_valid(pt) || dst == NULL) {
         return KIRA_KVQ_ERR_ARGS;
     }
     if (page_id >= pt->num_pages) {
@@ -828,7 +862,10 @@ int kira_kvq_pt_dequant_page(const kira_kvq_page_table_t *pt,
     if (!blk->in_use || blk->refcount == 0u) {
         return KIRA_KVQ_ERR_DOUBLE_FREE;
     }
-    if (blk->elem_count == 0u || dst_cap < (size_t)blk->elem_count) {
+    if (blk->elem_count == 0u ||
+        (uint32_t)blk->elem_count > pt->block_elems ||
+        (size_t)blk->elem_count > sizeof(blk->data) ||
+        dst_cap < (size_t)blk->elem_count) {
         return KIRA_KVQ_ERR_ARGS;
     }
 
@@ -843,11 +880,13 @@ int kira_kvq_pt_dequant_page(const kira_kvq_page_table_t *pt,
             return KIRA_KVQ_ERR_ARGS;
         }
         size_t num_q8 = n / KIRA_KVQ_Q8_0_BLOCK_SIZE;
+        kira_kvq_q8_0_block_t tmp[KIRA_KVQ_BLOCK_MAX_ELEMS / KIRA_KVQ_Q8_0_BLOCK_SIZE];
         size_t bytes = num_q8 * sizeof(kira_kvq_q8_0_block_t);
-        if (bytes > sizeof(blk->data)) {
+        if (num_q8 > (sizeof(tmp) / sizeof(tmp[0])) ||
+            bytes > sizeof(blk->data) ||
+            bytes > sizeof(tmp)) {
             return KIRA_KVQ_ERR_ARGS;
         }
-        kira_kvq_q8_0_block_t tmp[KIRA_KVQ_BLOCK_MAX_ELEMS / KIRA_KVQ_Q8_0_BLOCK_SIZE];
         memcpy(tmp, blk->data, bytes);
         rc = kira_kvq_dequantize_q8_0(tmp, n, dst);
     } else {

@@ -161,11 +161,12 @@ bool kira_w45_apple_mcp_validate_bundle_id(const char *bundle_id)
         ++len;
     }
 
-    /* Reject empty string, or leading/trailing dot */
+    /* Reject empty string, leading option dash, or leading/trailing dot */
     if (len == 0u) {
         return false;
     }
-    if (bundle_id[0] == '.' || bundle_id[len - 1u] == '.') {
+    if (bundle_id[0] == '.' || bundle_id[0] == '-' ||
+        bundle_id[len - 1u] == '.') {
         return false;
     }
 
@@ -193,6 +194,25 @@ static bool kira_w45_artifact_valid(kira_w45_apple_artifact_kind_t artifact)
             artifact == KIRA_W45_APPLE_ARTIFACT_IOS_IPA);
 }
 
+static bool kira_w45_artifact_matches_platform(
+    kira_w45_apple_platform_t platform,
+    kira_w45_apple_artifact_kind_t artifact)
+{
+    switch (artifact) {
+        case KIRA_W45_APPLE_ARTIFACT_MACOS_APP:
+        case KIRA_W45_APPLE_ARTIFACT_MACOS_DMG:
+        case KIRA_W45_APPLE_ARTIFACT_COREML_GGUF:
+            return (platform == KIRA_W45_APPLE_PLAT_MACOS);
+        case KIRA_W45_APPLE_ARTIFACT_IOS_IPA:
+            return (platform == KIRA_W45_APPLE_PLAT_IOS);
+        case KIRA_W45_APPLE_ARTIFACT_MACHO_BIN:
+            return (platform == KIRA_W45_APPLE_PLAT_MACOS ||
+                    platform == KIRA_W45_APPLE_PLAT_IOS);
+        default:
+            return false;
+    }
+}
+
 kira_w45_mcp_status_t kira_w45_apple_mcp_authorize_call(
     kira_w45_apple_mcp_router_t *router,
     const kira_w45_apple_mcp_request_t *req,
@@ -203,12 +223,15 @@ kira_w45_mcp_status_t kira_w45_apple_mcp_authorize_call(
     uint32_t missing_entitlements = 0u;
     bool need_macho_check = false;
 
+    if (out_decision != NULL) {
+        memset(out_decision, 0, sizeof(*out_decision));
+        out_decision->route_class = KIRA_W45_ROUTE_DENIED;
+        out_decision->status = KIRA_W45_MCP_ERR_NULL_ARG;
+    }
     if (router == NULL || req == NULL || out_decision == NULL) {
         return KIRA_W45_MCP_ERR_NULL_ARG;
     }
 
-    memset(out_decision, 0, sizeof(*out_decision));
-    out_decision->route_class = KIRA_W45_ROUTE_DENIED;
     out_decision->effective_taint_mask = req->taint_mask;
 
     if (router->magic != KIRA_W45_APPLE_MCP_ROUTER_MAGIC ||
@@ -241,6 +264,7 @@ kira_w45_mcp_status_t kira_w45_apple_mcp_authorize_call(
     }
 
     if (!kira_w45_artifact_valid(req->artifact_kind) ||
+        !kira_w45_artifact_matches_platform(req->platform, req->artifact_kind) ||
         ((policy->allowed_artifacts_mask & KIRA_W45_ARTIFACT_BIT(req->artifact_kind)) == 0u)) {
         router->total_denied++;
         out_decision->status = KIRA_W45_MCP_ERR_ARTIFACT_MISMATCH;
@@ -264,7 +288,9 @@ kira_w45_mcp_status_t kira_w45_apple_mcp_authorize_call(
 
     /* Enforce macOS / iOS Darwin entitlement bitmask under router policy ceiling */
     effective_entitlements =
-        req->granted_entitlements & router->policy_entitlement_ceiling;
+        req->granted_entitlements &
+        router->policy_entitlement_ceiling &
+        KIRA_W45_ENT_ALL_VALID;
     missing_entitlements =
         policy->required_entitlements & (~effective_entitlements);
     out_decision->missing_entitlements = missing_entitlements;
@@ -290,6 +316,7 @@ kira_w45_mcp_status_t kira_w45_apple_mcp_authorize_call(
         policy->is_privileged &&
         ((effective_entitlements & KIRA_W45_ENT_IOS_SANDBOX_READ) == 0u &&
          req->action != KIRA_W45_TOOL_DARWIN_KEYCHAIN_QUERY)) {
+        out_decision->missing_entitlements |= KIRA_W45_ENT_IOS_SANDBOX_READ;
         router->total_entitlement_blocks++;
         router->total_denied++;
         out_decision->status = KIRA_W45_MCP_ERR_MISSING_ENTITLEMENT;
@@ -345,6 +372,7 @@ int kira_w45_apple_mcp_selftest(void)
         kira_w45_apple_mcp_validate_bundle_id("com.apple.\nnewline") ||
         kira_w45_apple_mcp_validate_bundle_id("com.apple.\x7f" "del") ||
         kira_w45_apple_mcp_validate_bundle_id(".leading.dot") ||
+        kira_w45_apple_mcp_validate_bundle_id("-leading.dash") ||
         kira_w45_apple_mcp_validate_bundle_id("trailing.dot.")) {
         return -4;
     }
@@ -504,6 +532,22 @@ int kira_w45_apple_mcp_selftest(void)
         router.total_taint_blocks != 1u ||
         router.total_entitlement_blocks != 1u) {
         return -17;
+    }
+
+    /* 15. Cross-platform artifact confusion on Darwin Keychain query -> denied */
+    memset(&req, 0, sizeof(req));
+    req.bundle_id = "com.apple.keychainaccess";
+    req.platform = KIRA_W45_APPLE_PLAT_MACOS;
+    req.artifact_kind = KIRA_W45_APPLE_ARTIFACT_IOS_IPA;
+    req.action = KIRA_W45_TOOL_DARWIN_KEYCHAIN_QUERY;
+    req.macho_magic = KIRA_W45_MACHO_MAGIC_64;
+    req.granted_entitlements = KIRA_W45_ENT_DARWIN_KEYCHAIN;
+    req.taint_mask = KIRA_W45_TAINT_CLEAN;
+
+    if (kira_w45_apple_mcp_authorize_call(&router, &req, &dec) !=
+            KIRA_W45_MCP_ERR_ARTIFACT_MISMATCH ||
+        dec.allowed) {
+        return -18;
     }
 
     return 0;

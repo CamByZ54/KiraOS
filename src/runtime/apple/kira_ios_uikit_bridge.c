@@ -15,7 +15,7 @@ static bool is_valid_dim(uint32_t dim) {
 
 static int32_t clamp_q16_to_fixed24_8(int32_t coord_q16, uint32_t max_dim) {
     int64_t val = (int64_t)coord_q16;
-    int64_t max_q16 = (int64_t)max_dim << 16;
+    int64_t max_q16 = (int64_t)((uint64_t)max_dim << 16);
 
     if (val < 0) {
         val = 0;
@@ -24,7 +24,7 @@ static int32_t clamp_q16_to_fixed24_8(int32_t coord_q16, uint32_t max_dim) {
     }
 
     int64_t fixed = (val + 128) >> 8;
-    int64_t max_fixed = (int64_t)max_dim << 8;
+    int64_t max_fixed = (int64_t)((uint64_t)max_dim << 8);
     if (fixed > max_fixed) {
         fixed = max_fixed;
     }
@@ -55,6 +55,9 @@ int kira_cametal_validate_surface(const kira_cametal_surface_t *s) {
     }
     if ((uint64_t)s->stride > (uint64_t)UINT32_MAX / (uint64_t)s->height) {
         return -EOVERFLOW;
+    }
+    if ((s->stride % 4U) != 0U) {
+        return -EINVAL;
     }
 
     return 0;
@@ -170,6 +173,12 @@ int kira_ios_uikit_bridge_selftest(void) {
     bad.dmabuf_fd = -1;
     if (kira_cametal_validate_surface(&bad) != -EBADF) {
         return -10;
+    }
+
+    bad = surf;
+    bad.stride = bad.width * 4U + 1U;
+    if (kira_cametal_validate_surface(&bad) != -EINVAL) {
+        return -21;
     }
 
     /* UITouch -> Wayland translation cases */

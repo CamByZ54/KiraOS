@@ -52,6 +52,24 @@ typedef struct kira_sha256_state {
     size_t   buf_len;
 } kira_sha256_state_t;
 
+static void kira_secure_zero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    for (size_t i = 0U; i < len; ++i) {
+        p[i] = 0U;
+    }
+}
+
+static void kira_inc_u32_sat(uint32_t *counter) {
+    if (*counter < UINT32_MAX) {
+        (*counter)++;
+    }
+}
+
+static bool kira_is_valid_taint(uint32_t taint_mask) {
+    return (taint_mask != KIRA_TAINT_NONE) &&
+           ((taint_mask & ~KIRA_TAINT_VALID_MASK) == 0U);
+}
+
 static uint32_t kira_rotr32(uint32_t x, uint32_t n) {
     return (x >> n) | (x << (32U - n));
 }
@@ -144,6 +162,10 @@ static void kira_sha256_init(kira_sha256_state_t *st) {
 static void kira_sha256_update(kira_sha256_state_t *st,
                                const uint8_t *data,
                                size_t len) {
+    if ((data == NULL) || (len == 0U)) {
+        return;
+    }
+
     size_t offset = 0U;
     st->total_len += (uint64_t)len;
 
@@ -217,12 +239,17 @@ static void kira_hmac_sha256(const uint8_t key[KIRA_W45_CAMEL_KEY_LEN],
     kira_sha256_update(&st, opad, sizeof(opad));
     kira_sha256_update(&st, inner, sizeof(inner));
     kira_sha256_final(&st, out);
+
+    kira_secure_zero(ipad, sizeof(ipad));
+    kira_secure_zero(opad, sizeof(opad));
+    kira_secure_zero(inner, sizeof(inner));
+    kira_secure_zero(&st, sizeof(st));
 }
 
 static bool kira_ct_memeq(const uint8_t *a, const uint8_t *b, size_t len) {
-    uint8_t diff = 0U;
+    volatile uint8_t diff = 0U;
     for (size_t i = 0U; i < len; ++i) {
-        diff |= (uint8_t)(a[i] ^ b[i]);
+        diff = (uint8_t)(diff | (uint8_t)(a[i] ^ b[i]));
     }
     return diff == 0U;
 }
@@ -275,29 +302,41 @@ static int kira_register_internal(kira_w45_camel_ctx_t *ctx,
                                   uint32_t parent_a,
                                   uint32_t parent_b,
                                   uint32_t *out_val_id) {
+    if (out_val_id != NULL) {
+        *out_val_id = KIRA_W45_CAMEL_INVALID_VAL_ID;
+    }
     if (!kira_is_ctx_ready(ctx)) {
         return KIRA_CAMEL_DENY_UNINITIALIZED;
     }
     if (out_val_id == NULL) {
         return KIRA_CAMEL_DENY_INVALID_ARG;
     }
-    if ((taint_mask == KIRA_TAINT_NONE) ||
-        ((taint_mask & ~KIRA_TAINT_VALID_MASK) != 0U)) {
+    if (!kira_is_valid_taint(taint_mask)) {
         return KIRA_CAMEL_DENY_UNTRUSTED_PROVENANCE;
     }
 
     for (size_t i = 0U; i < KIRA_W45_CAMEL_MAX_VALUES; ++i) {
         if (ctx->values[i].in_use == 0U) {
-            if (ctx->next_id == KIRA_W45_CAMEL_INVALID_VAL_ID) {
-                ctx->next_id = 1U;
+            uint32_t assigned = KIRA_W45_CAMEL_INVALID_VAL_ID;
+            for (size_t attempt = 0U; attempt <= KIRA_W45_CAMEL_MAX_VALUES; ++attempt) {
+                if (ctx->next_id == KIRA_W45_CAMEL_INVALID_VAL_ID) {
+                    ctx->next_id = 1U;
+                }
+                uint32_t candidate = ctx->next_id++;
+                if (kira_find_val(ctx, candidate) == NULL) {
+                    assigned = candidate;
+                    break;
+                }
             }
-            uint32_t assigned = ctx->next_id++;
+            if (assigned == KIRA_W45_CAMEL_INVALID_VAL_ID) {
+                return KIRA_CAMEL_DENY_TABLE_FULL;
+            }
             ctx->values[i].id = assigned;
             ctx->values[i].taint_mask = taint_mask;
             ctx->values[i].parent_a = parent_a;
             ctx->values[i].parent_b = parent_b;
             ctx->values[i].in_use = 1U;
-            ctx->count++;
+            kira_inc_u32_sat(&ctx->count);
             *out_val_id = assigned;
             return KIRA_CAMEL_ALLOW;
         }
@@ -312,7 +351,9 @@ int kira_w45_camel_init(kira_w45_camel_ctx_t *ctx,
     if (ctx == NULL) {
         return KIRA_CAMEL_DENY_INVALID_ARG;
     }
-    if ((user_cap_key == NULL) && (key_len > 0U)) {
+    if (((user_cap_key == NULL) && (key_len > 0U)) ||
+        ((user_cap_key != NULL) && (key_len == 0U)) ||
+        ((uint64_t)key_len > (UINT64_MAX / 8U))) {
         return KIRA_CAMEL_DENY_INVALID_ARG;
     }
 
@@ -328,6 +369,7 @@ int kira_w45_camel_init(kira_w45_camel_ctx_t *ctx,
             kira_sha256_init(&st);
             kira_sha256_update(&st, user_cap_key, key_len);
             kira_sha256_final(&st, ctx->user_cap_key);
+            kira_secure_zero(&st, sizeof(st));
         }
         ctx->has_cap_key = 1U;
     }
@@ -353,6 +395,9 @@ int kira_w45_camel_derive_val(kira_w45_camel_ctx_t *ctx,
                               uint32_t val_a,
                               uint32_t val_b,
                               uint32_t *out_val_id) {
+    if (out_val_id != NULL) {
+        *out_val_id = KIRA_W45_CAMEL_INVALID_VAL_ID;
+    }
     if (!kira_is_ctx_ready(ctx)) {
         return KIRA_CAMEL_DENY_UNINITIALIZED;
     }
@@ -365,6 +410,10 @@ int kira_w45_camel_derive_val(kira_w45_camel_ctx_t *ctx,
     if ((va == NULL) || (vb == NULL)) {
         return KIRA_CAMEL_DENY_UNKNOWN_VALUE;
     }
+    if (!kira_is_valid_taint(va->taint_mask) ||
+        !kira_is_valid_taint(vb->taint_mask)) {
+        return KIRA_CAMEL_DENY_UNTRUSTED_PROVENANCE;
+    }
 
     uint32_t merged = kira_w45_camel_merge_taint(va->taint_mask, vb->taint_mask);
     return kira_register_internal(ctx, merged, val_a, val_b, out_val_id);
@@ -373,6 +422,9 @@ int kira_w45_camel_derive_val(kira_w45_camel_ctx_t *ctx,
 int kira_w45_camel_get_taint(const kira_w45_camel_ctx_t *ctx,
                              uint32_t val_id,
                              uint32_t *out_taint_mask) {
+    if (out_taint_mask != NULL) {
+        *out_taint_mask = KIRA_TAINT_NONE;
+    }
     if (!kira_is_ctx_ready(ctx)) {
         return KIRA_CAMEL_DENY_UNINITIALIZED;
     }
@@ -383,6 +435,9 @@ int kira_w45_camel_get_taint(const kira_w45_camel_ctx_t *ctx,
     const kira_w45_camel_val_t *val = kira_find_val(ctx, val_id);
     if (val == NULL) {
         return KIRA_CAMEL_DENY_UNKNOWN_VALUE;
+    }
+    if (!kira_is_valid_taint(val->taint_mask)) {
+        return KIRA_CAMEL_DENY_UNTRUSTED_PROVENANCE;
     }
 
     *out_taint_mask = val->taint_mask;
@@ -396,6 +451,9 @@ int kira_w45_camel_sign_cap_token(const kira_w45_camel_ctx_t *ctx,
                                   uint64_t nonce,
                                   uint64_t expires_tick,
                                   kira_w45_camel_cap_token_t *out_token) {
+    if (out_token != NULL) {
+        memset(out_token, 0, sizeof(*out_token));
+    }
     if (!kira_is_ctx_ready(ctx)) {
         return KIRA_CAMEL_DENY_UNINITIALIZED;
     }
@@ -405,8 +463,7 @@ int kira_w45_camel_sign_cap_token(const kira_w45_camel_ctx_t *ctx,
     if (!kira_is_valid_sink(sink)) {
         return KIRA_CAMEL_DENY_UNKNOWN_SINK;
     }
-    if ((approved_taint_mask == KIRA_TAINT_NONE) ||
-        ((approved_taint_mask & ~KIRA_TAINT_VALID_MASK) != 0U)) {
+    if (!kira_is_valid_taint(approved_taint_mask)) {
         return KIRA_CAMEL_DENY_INVALID_ARG;
     }
     if ((sink == KIRA_SINK_NET_EGRESS) &&
@@ -416,6 +473,9 @@ int kira_w45_camel_sign_cap_token(const kira_w45_camel_ctx_t *ctx,
     const kira_w45_camel_val_t *val = kira_find_val(ctx, val_id);
     if (val == NULL) {
         return KIRA_CAMEL_DENY_UNKNOWN_VALUE;
+    }
+    if (!kira_is_valid_taint(val->taint_mask)) {
+        return KIRA_CAMEL_DENY_UNTRUSTED_PROVENANCE;
     }
     if ((sink == KIRA_SINK_NET_EGRESS) &&
         ((val->taint_mask & (uint32_t)KIRA_TAINT_SECRET_VAULT) != 0U)) {
@@ -430,7 +490,6 @@ int kira_w45_camel_sign_cap_token(const kira_w45_camel_ctx_t *ctx,
                             expires_tick,
                             payload);
 
-    memset(out_token, 0, sizeof(*out_token));
     out_token->val_id = val_id;
     out_token->sink = (uint32_t)sink;
     out_token->approved_taint_mask = approved_taint_mask;
@@ -440,6 +499,7 @@ int kira_w45_camel_sign_cap_token(const kira_w45_camel_ctx_t *ctx,
                      payload,
                      sizeof(payload),
                      out_token->signature);
+    kira_secure_zero(payload, sizeof(payload));
     return KIRA_CAMEL_ALLOW;
 }
 
@@ -453,6 +513,13 @@ static bool kira_verify_cap_token(const kira_w45_camel_ctx_t *ctx,
     }
     if ((cap_token->val_id != val_id) ||
         (cap_token->sink != (uint32_t)sink)) {
+        return false;
+    }
+    if (!kira_is_valid_taint(cap_token->approved_taint_mask)) {
+        return false;
+    }
+    if ((sink == KIRA_SINK_NET_EGRESS) &&
+        ((cap_token->approved_taint_mask & (uint32_t)KIRA_TAINT_SECRET_VAULT) != 0U)) {
         return false;
     }
     if ((cap_token->approved_taint_mask & required_untrusted_bits) !=
@@ -474,9 +541,12 @@ static bool kira_verify_cap_token(const kira_w45_camel_ctx_t *ctx,
                             payload);
     kira_hmac_sha256(ctx->user_cap_key, payload, sizeof(payload), expected_sig);
 
-    return kira_ct_memeq(expected_sig,
-                         cap_token->signature,
-                         KIRA_W45_CAMEL_CAP_SIG_LEN);
+    bool match = kira_ct_memeq(expected_sig,
+                               cap_token->signature,
+                               KIRA_W45_CAMEL_CAP_SIG_LEN);
+    kira_secure_zero(expected_sig, sizeof(expected_sig));
+    kira_secure_zero(payload, sizeof(payload));
+    return match;
 }
 
 int kira_w45_camel_check_sink(kira_w45_camel_ctx_t *ctx,
@@ -487,32 +557,31 @@ int kira_w45_camel_check_sink(kira_w45_camel_ctx_t *ctx,
         return KIRA_CAMEL_DENY_UNINITIALIZED;
     }
     if (!kira_is_valid_sink(sink)) {
-        ctx->denied_count++;
+        kira_inc_u32_sat(&ctx->denied_count);
         return KIRA_CAMEL_DENY_UNKNOWN_SINK;
     }
 
     const kira_w45_camel_val_t *val = kira_find_val(ctx, val_id);
     if (val == NULL) {
-        ctx->denied_count++;
+        kira_inc_u32_sat(&ctx->denied_count);
         return KIRA_CAMEL_DENY_UNKNOWN_VALUE;
     }
 
     uint32_t taint = val->taint_mask;
-    if ((taint == KIRA_TAINT_NONE) ||
-        ((taint & ~KIRA_TAINT_VALID_MASK) != 0U)) {
-        ctx->denied_count++;
+    if (!kira_is_valid_taint(taint)) {
+        kira_inc_u32_sat(&ctx->denied_count);
         return KIRA_CAMEL_DENY_UNTRUSTED_PROVENANCE;
     }
 
     /* Absolute fail-closed rule: SECRET_VAULT MUST ALWAYS be denied at NET_EGRESS. */
     if ((sink == KIRA_SINK_NET_EGRESS) &&
         ((taint & (uint32_t)KIRA_TAINT_SECRET_VAULT) != 0U)) {
-        ctx->denied_count++;
+        kira_inc_u32_sat(&ctx->denied_count);
         return KIRA_CAMEL_DENY_SECRET_EGRESS;
     }
 
     if (sink == KIRA_SINK_READ_ONLY) {
-        ctx->allowed_count++;
+        kira_inc_u32_sat(&ctx->allowed_count);
         return KIRA_CAMEL_ALLOW;
     }
 
@@ -520,16 +589,16 @@ int kira_w45_camel_check_sink(kira_w45_camel_ctx_t *ctx,
     uint32_t untrusted_bits = taint & KIRA_TAINT_UNTRUSTED_MASK;
     if (untrusted_bits != 0U) {
         if (cap_token == NULL) {
-            ctx->denied_count++;
+            kira_inc_u32_sat(&ctx->denied_count);
             return KIRA_CAMEL_DENY_UNTRUSTED_SINK;
         }
         if (!kira_verify_cap_token(ctx, val_id, sink, untrusted_bits, cap_token)) {
-            ctx->denied_count++;
+            kira_inc_u32_sat(&ctx->denied_count);
             return KIRA_CAMEL_DENY_INVALID_CAP_TOKEN;
         }
     }
 
-    ctx->allowed_count++;
+    kira_inc_u32_sat(&ctx->allowed_count);
     return KIRA_CAMEL_ALLOW;
 }
 
@@ -712,6 +781,11 @@ int kira_w45_camel_selftest(void) {
     if (kira_w45_camel_register_val(&full_ctx, KIRA_TAINT_USER_TRUSTED, &overflow_id) !=
         KIRA_CAMEL_DENY_TABLE_FULL) {
         return -25;
+    }
+
+    /* 15. Non-NULL key with zero length must fail closed. */
+    if (kira_w45_camel_init(&full_ctx, test_key, 0U) != KIRA_CAMEL_DENY_INVALID_ARG) {
+        return -26;
     }
 
     return 0;

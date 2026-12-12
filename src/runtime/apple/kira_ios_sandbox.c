@@ -2,6 +2,10 @@
 
 #include <string.h>
 
+#define KIRA_IOS_CONTAINER_ENT_ALLOWED_MASK \
+    (KIRA_W47_IOS_ENT_SANDBOX | KIRA_W47_IOS_ENT_NET_CLIENT | \
+     KIRA_W47_IOS_ENT_METAL_GPU | KIRA_W47_IOS_ENT_KEYCHAIN)
+
 static void sync_net_namespace(kira_ios_sandbox_policy_t *p) {
     if (p->landlock_net_allow == 0ULL) {
         p->userns_isolation |= KIRA_IOS_USERNS_UNSHARE_NET;
@@ -140,7 +144,9 @@ int kira_ios_sandbox_apply_entitlement(kira_ios_sandbox_policy_t *policy,
             if ((policy->portal_cap_deny & KIRA_IOS_PORTAL_KEYCHAIN_FD) == 0U) {
                 policy->portal_cap_allow  |= KIRA_IOS_PORTAL_KEYCHAIN_FD;
                 policy->entitlement_flags |= KIRA_IOS_ENT_KEYCHAIN_GROUPS;
-                policy->keychain_group_count++;
+                if (policy->keychain_group_count < UINT32_MAX) {
+                    policy->keychain_group_count++;
+                }
             }
         } else {
             policy->portal_cap_deny   |= KIRA_IOS_PORTAL_KEYCHAIN_FD;
@@ -157,16 +163,22 @@ int kira_ios_sandbox_apply_entitlement(kira_ios_sandbox_policy_t *policy,
 int kira_ios_sandbox_apply_entitlements(kira_ios_sandbox_policy_t *policy,
                                         const kira_ios_entitlement_kv_t *entries,
                                         size_t count) {
+    kira_ios_sandbox_policy_t staged;
     size_t i;
+
     if (!policy || (!entries && count > 0U)) {
         return KIRA_IOS_SB_ERR_ARGS;
     }
+
+    staged = *policy;
     for (i = 0; i < count; i++) {
-        int rc = kira_ios_sandbox_apply_entitlement(policy, entries[i].key, entries[i].granted);
+        int rc = kira_ios_sandbox_apply_entitlement(&staged, entries[i].key, entries[i].granted);
         if (rc != KIRA_IOS_SB_OK) {
             return rc;
         }
     }
+
+    *policy = staged;
     return KIRA_IOS_SB_OK;
 }
 
@@ -181,14 +193,14 @@ int kira_ios_sandbox_intersect(const kira_ios_sandbox_policy_t *a,
 
     memset(&res, 0, sizeof(res));
 
-    /* Highest required Landlock ABI and strictest sandbox enforcement */
+    /* Highest required Landlock ABI and mandatory fail-closed sandbox baseline */
     res.landlock_abi_version = (a->landlock_abi_version >= b->landlock_abi_version)
                                    ? a->landlock_abi_version
                                    : b->landlock_abi_version;
     if (res.landlock_abi_version < KIRA_IOS_LANDLOCK_ABI_V6) {
         res.landlock_abi_version = KIRA_IOS_LANDLOCK_ABI_V6;
     }
-    res.sandbox_enforced = a->sandbox_enforced || b->sandbox_enforced;
+    res.sandbox_enforced = true;
 
     /* Deny masks union: any explicit deny in either policy dominates */
     res.landlock_fs_deny  = a->landlock_fs_deny  | b->landlock_fs_deny;
@@ -200,18 +212,17 @@ int kira_ios_sandbox_intersect(const kira_ios_sandbox_policy_t *a,
     res.landlock_net_allow = (a->landlock_net_allow & b->landlock_net_allow) & ~res.landlock_net_deny;
     res.portal_cap_allow   = (a->portal_cap_allow   & b->portal_cap_allow)   & ~res.portal_cap_deny;
 
-    /* Restriction & isolation masks union (more restrictive always wins) */
-    res.landlock_ipc_scope = a->landlock_ipc_scope | b->landlock_ipc_scope;
-    res.userns_isolation   = a->userns_isolation   | b->userns_isolation;
+    /* Restriction & isolation masks union with mandatory baseline enforcement */
+    res.landlock_ipc_scope = a->landlock_ipc_scope | b->landlock_ipc_scope |
+                             KIRA_IOS_LL_SCOPE_ABSTRACT_UNIX | KIRA_IOS_LL_SCOPE_SIGNAL;
+    res.userns_isolation   = a->userns_isolation | b->userns_isolation |
+                             KIRA_IOS_USERNS_BASE_ISOLATION;
     if (res.landlock_net_allow == 0ULL) {
         res.userns_isolation |= KIRA_IOS_USERNS_UNSHARE_NET;
     }
 
     /* Reconcile effective entitlement flags with post-deny capability masks */
-    res.entitlement_flags = a->entitlement_flags & b->entitlement_flags;
-    if (res.sandbox_enforced) {
-        res.entitlement_flags |= KIRA_IOS_ENT_APP_SANDBOX;
-    }
+    res.entitlement_flags = (a->entitlement_flags & b->entitlement_flags) | KIRA_IOS_ENT_APP_SANDBOX;
     if ((res.portal_cap_allow & KIRA_IOS_PORTAL_NET_CLIENT) == 0U ||
         (res.landlock_net_allow & KIRA_IOS_LL_NET_CONNECT_TCP) == 0ULL) {
         res.entitlement_flags &= ~KIRA_IOS_ENT_NET_CLIENT;
@@ -293,25 +304,45 @@ int kira_ios_sandbox_selftest(void) {
         return -9;
     }
 
+    /* Batch apply must be atomic on error (no partial privilege grant) */
+    kira_ios_sandbox_policy_t atomic_pol;
+    if (kira_ios_sandbox_init_default(&atomic_pol) != KIRA_IOS_SB_OK) {
+        return -10;
+    }
+    const kira_ios_entitlement_kv_t bad_batch[2] = {
+        { "com.apple.security.network.client", true },
+        { "com.apple.private.unlisted", true }
+    };
+    if (kira_ios_sandbox_apply_entitlements(&atomic_pol, bad_batch, 2U) != KIRA_IOS_SB_ERR_UNKNOWN_KEY ||
+        (atomic_pol.landlock_net_allow & KIRA_IOS_LL_NET_CONNECT_TCP) != 0ULL) {
+        return -11;
+    }
+
     return 0;
 }
 
 /* ============================================================================
- * KiraOS Wave 47 Team 3 (T3-A4) — iOS App Container & Entitlement Hardening
+ * iOS App Container & Entitlement Hardening
  * ============================================================================ */
 
-static int w47_has_ctrl_or_traversal(const char *path, size_t *out_len) {
+static int ios_path_has_ctrl_or_traversal(const char *path,
+                                          bool reject_empty_segs,
+                                          size_t *out_len) {
     size_t i = 0u;
     size_t seg_start = 0u;
 
     for (;; i++) {
-        unsigned char c = (unsigned char)path[i];
         if (i >= 4096u) {
             return -1;
         }
+        unsigned char c = (unsigned char)path[i];
         if (c == '\0' || c == '/') {
             size_t seg_len = i - seg_start;
-            if (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.') {
+            if ((seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.') ||
+                (seg_len == 1u && path[seg_start] == '.')) {
+                return -1;
+            }
+            if (reject_empty_segs && seg_len == 0u) {
                 return -1;
             }
             if (c == '\0') {
@@ -334,8 +365,9 @@ int kira_w47_ios_validate_container_path(const char *container_root,
     size_t root_len = 0u;
     size_t rel_len = 0u;
     size_t prefix_len = 0u;
+    bool root_has_component = false;
 
-    if (!container_root || container_root[0] == '\0' ||
+    if (!container_root || container_root[0] != '/' ||
         !rel_subpath || rel_subpath[0] == '\0') {
         return KIRA_IOS_SB_ERR_ARGS;
     }
@@ -345,13 +377,24 @@ int kira_w47_ios_validate_container_path(const char *container_root,
         return KIRA_IOS_SB_ERR_ARGS;
     }
 
-    /* Reject control characters, backslashes, and '..' traversal in both inputs */
-    if (w47_has_ctrl_or_traversal(container_root, &root_len) != 0 ||
-        w47_has_ctrl_or_traversal(rel_subpath, &rel_len) != 0) {
+    /* Reject control characters, backslashes, '.', and '..' traversal in both inputs */
+    if (ios_path_has_ctrl_or_traversal(container_root, false, &root_len) != 0 ||
+        ios_path_has_ctrl_or_traversal(rel_subpath, true, &rel_len) != 0) {
         return KIRA_IOS_SB_ERR_ARGS;
     }
 
-    if (root_len == 0u || rel_len == 0u || (root_len + rel_len + 2u) > 4096u) {
+    if (root_len <= 1u || rel_len == 0u || (root_len + rel_len + 2u) > 4096u) {
+        return KIRA_IOS_SB_ERR_ARGS;
+    }
+
+    /* Container root must not be the host root directory ("/" or "///") */
+    for (size_t i = 0u; i < root_len; i++) {
+        if (container_root[i] != '/') {
+            root_has_component = true;
+            break;
+        }
+    }
+    if (!root_has_component) {
         return KIRA_IOS_SB_ERR_ARGS;
     }
 
@@ -392,8 +435,13 @@ int kira_w47_ios_check_entitlement(const kira_w47_ios_container_policy_t *pol,
         return -4;
     }
 
-    /* Strip privileged bit from policy and require full subset match */
-    effective_granted = pol->granted_ents & ~KIRA_W47_IOS_ENT_PRIVILEGED;
+    /* Fail closed on unknown/undefined entitlement bits */
+    if ((requested_ent & ~KIRA_IOS_CONTAINER_ENT_ALLOWED_MASK) != 0u) {
+        return KIRA_IOS_SB_ERR_UNKNOWN_KEY;
+    }
+
+    /* Restrict policy to known non-privileged bits and require full subset match */
+    effective_granted = pol->granted_ents & KIRA_IOS_CONTAINER_ENT_ALLOWED_MASK;
     if ((effective_granted & requested_ent) != requested_ent) {
         return -5;
     }
@@ -414,16 +462,22 @@ int kira_w47_ios_container_selftest(void) {
         return -1;
     }
 
-    /* Rejected traversal, absolute, out-of-scope, NULL, empty, and control paths */
+    /* Rejected traversal, dot, empty-segment, relative/root container, out-of-scope, NULL, and control paths */
     if (kira_w47_ios_validate_container_path(root, "../etc/passwd") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, "/etc/shadow") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, "Documents/../../escape") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path(root, "Documents/.") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path(root, "Documents/./save.dat") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path(root, "Documents//save.dat") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path(root, "Documents/save.dat/") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, "System/Library/Core") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, "Documents/\x07" "bell") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, "") == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(root, NULL) == KIRA_IOS_SB_OK ||
         kira_w47_ios_validate_container_path(NULL, "tmp/work") == KIRA_IOS_SB_OK ||
-        kira_w47_ios_validate_container_path("", "tmp/work") == KIRA_IOS_SB_OK) {
+        kira_w47_ios_validate_container_path("", "tmp/work") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path("/", "tmp/work") == KIRA_IOS_SB_OK ||
+        kira_w47_ios_validate_container_path("relative/root", "tmp/work") == KIRA_IOS_SB_OK) {
         return -2;
     }
 
@@ -443,9 +497,10 @@ int kira_w47_ios_container_selftest(void) {
         return -3;
     }
 
-    /* Ungranted and privileged entitlements must fail closed */
+    /* Ungranted, unknown, and privileged entitlements must fail closed */
     if (kira_w47_ios_check_entitlement(&pol, KIRA_W47_IOS_ENT_KEYCHAIN) == KIRA_IOS_SB_OK ||
         kira_w47_ios_check_entitlement(&pol, KIRA_W47_IOS_ENT_PRIVILEGED) == KIRA_IOS_SB_OK ||
+        kira_w47_ios_check_entitlement(&pol, (1u << 10)) == KIRA_IOS_SB_OK ||
         kira_w47_ios_check_entitlement(&pol, 0u) == KIRA_IOS_SB_OK ||
         kira_w47_ios_check_entitlement(NULL, KIRA_W47_IOS_ENT_SANDBOX) == KIRA_IOS_SB_OK) {
         return -4;
@@ -458,10 +513,11 @@ int kira_w47_ios_container_selftest(void) {
         return -5;
     }
 
-    /* Privileged entitlement must remain denied even if set in granted_ents */
+    /* Privileged and unknown bits must remain denied even if set in granted_ents */
     memset(&priv_pol, 0, sizeof(priv_pol));
-    priv_pol.granted_ents = KIRA_W47_IOS_ENT_SANDBOX | KIRA_W47_IOS_ENT_PRIVILEGED;
-    if (kira_w47_ios_check_entitlement(&priv_pol, KIRA_W47_IOS_ENT_PRIVILEGED) == KIRA_IOS_SB_OK) {
+    priv_pol.granted_ents = KIRA_W47_IOS_ENT_SANDBOX | KIRA_W47_IOS_ENT_PRIVILEGED | (1u << 10);
+    if (kira_w47_ios_check_entitlement(&priv_pol, KIRA_W47_IOS_ENT_PRIVILEGED) == KIRA_IOS_SB_OK ||
+        kira_w47_ios_check_entitlement(&priv_pol, (1u << 10)) == KIRA_IOS_SB_OK) {
         return -6;
     }
 

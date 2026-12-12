@@ -21,6 +21,10 @@ typedef struct {
     bool   overflow;
 } sb_t;
 
+static bool cstr_is_terminated(const char *buf, size_t cap) {
+    return buf != NULL && cap > 0U && memchr(buf, '\0', cap) != NULL;
+}
+
 static void sb_init(sb_t *sb, char *buf, size_t cap) {
     sb->buf = buf;
     sb->cap = cap;
@@ -119,6 +123,36 @@ static bool parse_hex4(const char *p, uint32_t *out) {
     return true;
 }
 
+static size_t utf8_valid_seq_len(const unsigned char *s, size_t rem) {
+    if (rem == 0) return 0;
+    unsigned char c = s[0];
+    if (c < 0x80U) {
+        return 1;
+    }
+    if (c >= 0xC2U && c <= 0xDFU) {
+        if (rem < 2 || (s[1] & 0xC0U) != 0x80U) return 0;
+        return 2;
+    }
+    if (c >= 0xE0U && c <= 0xEFU) {
+        if (rem < 3 || (s[1] & 0xC0U) != 0x80U || (s[2] & 0xC0U) != 0x80U) {
+            return 0;
+        }
+        if (c == 0xE0U && s[1] < 0xA0U) return 0;
+        if (c == 0xEDU && s[1] >= 0xA0U) return 0;
+        return 3;
+    }
+    if (c >= 0xF0U && c <= 0xF4U) {
+        if (rem < 4 || (s[1] & 0xC0U) != 0x80U ||
+            (s[2] & 0xC0U) != 0x80U || (s[3] & 0xC0U) != 0x80U) {
+            return 0;
+        }
+        if (c == 0xF0U && s[1] < 0x90U) return 0;
+        if (c == 0xF4U && s[1] >= 0x90U) return 0;
+        return 4;
+    }
+    return 0;
+}
+
 static int append_utf8(sb_t *sb, uint32_t cp) {
     if (cp == 0 || cp > 0x10FFFFU) {
         return KIRA_RPC_STATUS_ESCAPE;
@@ -196,8 +230,14 @@ bool kira_rpc_id_equals(const kira_rpc_id_t *a, const kira_rpc_id_t *b) {
             return true;
         case KIRA_RPC_ID_INT:
             return a->num == b->num;
-        case KIRA_RPC_ID_STRING:
-            return strcmp(a->str, b->str) == 0;
+        case KIRA_RPC_ID_STRING: {
+            const char *an = (const char *)memchr(a->str, '\0', sizeof(a->str));
+            const char *bn = (const char *)memchr(b->str, '\0', sizeof(b->str));
+            if (!an || !bn) return false;
+            size_t alen = (size_t)(an - a->str);
+            size_t blen = (size_t)(bn - b->str);
+            return alen == blen && memcmp(a->str, b->str, alen) == 0;
+        }
         default:
             return false;
     }
@@ -243,6 +283,7 @@ int kira_json_escape_str(const char *src, char *dst, size_t dst_cap,
                 break;
         }
         if (sb.overflow) {
+            dst[0] = '\0';
             return KIRA_RPC_STATUS_OVERFLOW;
         }
     }
@@ -264,14 +305,22 @@ int kira_json_unescape_str(const char *src, size_t src_len, char *dst,
     while (i < src_len) {
         unsigned char c = (unsigned char)src[i];
         if (c < 0x20U || c == '"') {
+            dst[0] = '\0';
             return KIRA_RPC_STATUS_ESCAPE;
         }
         if (c != '\\') {
-            sb_putc(&sb, (char)c);
-            i++;
+            size_t step = utf8_valid_seq_len(
+                (const unsigned char *)(src + i), src_len - i);
+            if (step == 0) {
+                dst[0] = '\0';
+                return KIRA_RPC_STATUS_ESCAPE;
+            }
+            sb_append_mem(&sb, src + i, step);
+            i += step;
         } else {
             i++;
             if (i >= src_len) {
+                dst[0] = '\0';
                 return KIRA_RPC_STATUS_ESCAPE;
             }
             char esc = src[i++];
@@ -286,42 +335,51 @@ int kira_json_unescape_str(const char *src, size_t src_len, char *dst,
                 case 't':  sb_putc(&sb, '\t'); break;
                 case 'u': {
                     if (src_len - i < 4) {
+                        dst[0] = '\0';
                         return KIRA_RPC_STATUS_ESCAPE;
                     }
                     uint32_t cp = 0;
                     if (!parse_hex4(src + i, &cp)) {
+                        dst[0] = '\0';
                         return KIRA_RPC_STATUS_ESCAPE;
                     }
                     i += 4;
                     if (cp >= 0xD800U && cp <= 0xDBFFU) {
                         /* High surrogate: must be followed by \uXXXX low surrogate */
                         if (src_len - i < 6 || src[i] != '\\' || src[i + 1] != 'u') {
+                            dst[0] = '\0';
                             return KIRA_RPC_STATUS_ESCAPE;
                         }
                         uint32_t lo = 0;
                         if (!parse_hex4(src + i + 2, &lo)) {
+                            dst[0] = '\0';
                             return KIRA_RPC_STATUS_ESCAPE;
                         }
                         if (lo < 0xDC00U || lo > 0xDFFFU) {
+                            dst[0] = '\0';
                             return KIRA_RPC_STATUS_ESCAPE;
                         }
                         i += 6;
                         cp = 0x10000U + (((cp - 0xD800U) << 10) | (lo - 0xDC00U));
                     } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
                         /* Lone low surrogate is invalid */
+                        dst[0] = '\0';
                         return KIRA_RPC_STATUS_ESCAPE;
                     }
                     int rc = append_utf8(&sb, cp);
                     if (rc != KIRA_RPC_OK) {
+                        dst[0] = '\0';
                         return rc;
                     }
                     break;
                 }
                 default:
+                    dst[0] = '\0';
                     return KIRA_RPC_STATUS_ESCAPE;
             }
         }
         if (sb.overflow) {
+            dst[0] = '\0';
             return KIRA_RPC_STATUS_OVERFLOW;
         }
     }
@@ -346,43 +404,18 @@ static void jcur_skip_ws(jcur_t *cur) {
     }
 }
 
-static int jcur_skip_value(jcur_t *cur, unsigned depth);
+static int jcur_skip_value_bounded(jcur_t *cur, unsigned depth,
+                                   unsigned max_depth, bool *depth_exceeded);
+
+static int jcur_skip_value(jcur_t *cur, unsigned depth) {
+    return jcur_skip_value_bounded(cur, depth, KIRA_RPC_MAX_DEPTH, NULL);
+}
 
 /*
  * Scans a JSON string token starting at '"'.
  * If body_start/body_len are non-NULL, sets them to the raw inner span
  * (excluding the surrounding quotes).
  */
-static size_t utf8_valid_seq_len(const unsigned char *s, size_t rem) {
-    if (rem == 0) return 0;
-    unsigned char c = s[0];
-    if (c < 0x80U) {
-        return 1;
-    }
-    if (c >= 0xC2U && c <= 0xDFU) {
-        if (rem < 2 || (s[1] & 0xC0U) != 0x80U) return 0;
-        return 2;
-    }
-    if (c >= 0xE0U && c <= 0xEFU) {
-        if (rem < 3 || (s[1] & 0xC0U) != 0x80U || (s[2] & 0xC0U) != 0x80U) {
-            return 0;
-        }
-        if (c == 0xE0U && s[1] < 0xA0U) return 0;
-        if (c == 0xEDU && s[1] >= 0xA0U) return 0;
-        return 3;
-    }
-    if (c >= 0xF0U && c <= 0xF4U) {
-        if (rem < 4 || (s[1] & 0xC0U) != 0x80U ||
-            (s[2] & 0xC0U) != 0x80U || (s[3] & 0xC0U) != 0x80U) {
-            return 0;
-        }
-        if (c == 0xF0U && s[1] < 0x90U) return 0;
-        if (c == 0xF4U && s[1] >= 0x90U) return 0;
-        return 4;
-    }
-    return 0;
-}
-
 static int jcur_scan_string(jcur_t *cur, const char **body_start,
                             size_t *body_len) {
     if (cur->pos >= cur->len || cur->src[cur->pos] != '"') {
@@ -523,8 +556,12 @@ static int jcur_scan_number(jcur_t *cur, bool *is_integer) {
     return KIRA_RPC_OK;
 }
 
-static int jcur_skip_array(jcur_t *cur, unsigned depth) {
-    if (depth >= KIRA_RPC_MAX_DEPTH) return KIRA_RPC_STATUS_SYNTAX;
+static int jcur_skip_array_bounded(jcur_t *cur, unsigned depth,
+                                   unsigned max_depth, bool *depth_exceeded) {
+    if (depth >= max_depth) {
+        if (depth_exceeded) *depth_exceeded = true;
+        return KIRA_RPC_STATUS_SYNTAX;
+    }
     cur->pos++; /* '[' */
     jcur_skip_ws(cur);
     if (cur->pos < cur->len && cur->src[cur->pos] == ']') {
@@ -534,7 +571,8 @@ static int jcur_skip_array(jcur_t *cur, unsigned depth) {
 
     for (;;) {
         jcur_skip_ws(cur);
-        int rc = jcur_skip_value(cur, depth + 1);
+        int rc = jcur_skip_value_bounded(cur, depth + 1U, max_depth,
+                                         depth_exceeded);
         if (rc != KIRA_RPC_OK) return rc;
         jcur_skip_ws(cur);
         if (cur->pos >= cur->len) return KIRA_RPC_STATUS_SYNTAX;
@@ -549,8 +587,12 @@ static int jcur_skip_array(jcur_t *cur, unsigned depth) {
     }
 }
 
-static int jcur_skip_object(jcur_t *cur, unsigned depth) {
-    if (depth >= KIRA_RPC_MAX_DEPTH) return KIRA_RPC_STATUS_SYNTAX;
+static int jcur_skip_object_bounded(jcur_t *cur, unsigned depth,
+                                    unsigned max_depth, bool *depth_exceeded) {
+    if (depth >= max_depth) {
+        if (depth_exceeded) *depth_exceeded = true;
+        return KIRA_RPC_STATUS_SYNTAX;
+    }
     cur->pos++; /* '{' */
     jcur_skip_ws(cur);
     if (cur->pos < cur->len && cur->src[cur->pos] == '}') {
@@ -568,7 +610,8 @@ static int jcur_skip_object(jcur_t *cur, unsigned depth) {
         }
         cur->pos++;
         jcur_skip_ws(cur);
-        rc = jcur_skip_value(cur, depth + 1);
+        rc = jcur_skip_value_bounded(cur, depth + 1U, max_depth,
+                                     depth_exceeded);
         if (rc != KIRA_RPC_OK) return rc;
         jcur_skip_ws(cur);
         if (cur->pos >= cur->len) return KIRA_RPC_STATUS_SYNTAX;
@@ -583,8 +626,12 @@ static int jcur_skip_object(jcur_t *cur, unsigned depth) {
     }
 }
 
-static int jcur_skip_value(jcur_t *cur, unsigned depth) {
-    if (depth > KIRA_RPC_MAX_DEPTH) return KIRA_RPC_STATUS_SYNTAX;
+static int jcur_skip_value_bounded(jcur_t *cur, unsigned depth,
+                                   unsigned max_depth, bool *depth_exceeded) {
+    if (depth > max_depth) {
+        if (depth_exceeded) *depth_exceeded = true;
+        return KIRA_RPC_STATUS_SYNTAX;
+    }
     jcur_skip_ws(cur);
     if (cur->pos >= cur->len) return KIRA_RPC_STATUS_SYNTAX;
 
@@ -593,10 +640,10 @@ static int jcur_skip_value(jcur_t *cur, unsigned depth) {
         return jcur_scan_string(cur, NULL, NULL);
     }
     if (c == '{') {
-        return jcur_skip_object(cur, depth);
+        return jcur_skip_object_bounded(cur, depth, max_depth, depth_exceeded);
     }
     if (c == '[') {
-        return jcur_skip_array(cur, depth);
+        return jcur_skip_array_bounded(cur, depth, max_depth, depth_exceeded);
     }
     if (c == '-' || (c >= '0' && c <= '9')) {
         return jcur_scan_number(cur, NULL);
@@ -673,6 +720,9 @@ static int find_object_field_span(const char *obj_json, size_t obj_len,
                                   const char **val_start, size_t *val_len) {
     if (!obj_json || !key || !val_start || !val_len) {
         return KIRA_RPC_STATUS_ARGS;
+    }
+    if (obj_len > KIRA_JSONRPC_MAX_PAYLOAD_BYTES) {
+        return KIRA_RPC_STATUS_OVERFLOW;
     }
 
     jcur_t cur = { obj_json, obj_len, 0 };
@@ -865,6 +915,9 @@ static int append_id_member(sb_t *sb, const kira_rpc_id_t *id) {
             sb_append_i64(sb, id->num);
             return KIRA_RPC_OK;
         case KIRA_RPC_ID_STRING:
+            if (!cstr_is_terminated(id->str, sizeof(id->str))) {
+                return KIRA_RPC_STATUS_SCHEMA;
+            }
             sb_append_str(sb, ",\"id\":");
             sb_append_json_string(sb, id->str);
             return KIRA_RPC_OK;
@@ -889,7 +942,9 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
 
     switch (msg->type) {
         case KIRA_RPC_MSG_REQUEST: {
-            if (msg->id.type == KIRA_RPC_ID_NONE || msg->method[0] == '\0') {
+            if (msg->id.type == KIRA_RPC_ID_NONE ||
+                !cstr_is_terminated(msg->method, sizeof(msg->method)) ||
+                msg->method[0] == '\0') {
                 return KIRA_RPC_STATUS_SCHEMA;
             }
             int rc = append_id_member(&sb, &msg->id);
@@ -897,6 +952,9 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
             sb_append_str(&sb, ",\"method\":");
             sb_append_json_string(&sb, msg->method);
             if (msg->has_params) {
+                if (!cstr_is_terminated(msg->params_json, sizeof(msg->params_json))) {
+                    return KIRA_RPC_STATUS_SCHEMA;
+                }
                 const char *ps = NULL;
                 size_t pl = 0;
                 rc = validate_trimmed_json(msg->params_json, true, &ps, &pl);
@@ -909,12 +967,17 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
         }
 
         case KIRA_RPC_MSG_NOTIFICATION: {
-            if (msg->id.type != KIRA_RPC_ID_NONE || msg->method[0] == '\0') {
+            if (msg->id.type != KIRA_RPC_ID_NONE ||
+                !cstr_is_terminated(msg->method, sizeof(msg->method)) ||
+                msg->method[0] == '\0') {
                 return KIRA_RPC_STATUS_SCHEMA;
             }
             sb_append_str(&sb, ",\"method\":");
             sb_append_json_string(&sb, msg->method);
             if (msg->has_params) {
+                if (!cstr_is_terminated(msg->params_json, sizeof(msg->params_json))) {
+                    return KIRA_RPC_STATUS_SCHEMA;
+                }
                 const char *ps = NULL;
                 size_t pl = 0;
                 int rc = validate_trimmed_json(msg->params_json, true, &ps, &pl);
@@ -927,7 +990,8 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
         }
 
         case KIRA_RPC_MSG_RESPONSE_RESULT: {
-            if (msg->id.type == KIRA_RPC_ID_NONE) {
+            if (msg->id.type == KIRA_RPC_ID_NONE ||
+                !cstr_is_terminated(msg->result_json, sizeof(msg->result_json))) {
                 return KIRA_RPC_STATUS_SCHEMA;
             }
             const char *rs = NULL;
@@ -943,7 +1007,8 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
         }
 
         case KIRA_RPC_MSG_RESPONSE_ERROR: {
-            if (msg->id.type == KIRA_RPC_ID_NONE) {
+            if (msg->id.type == KIRA_RPC_ID_NONE ||
+                !cstr_is_terminated(msg->error.message, sizeof(msg->error.message))) {
                 return KIRA_RPC_STATUS_SCHEMA;
             }
             int rc = append_id_member(&sb, &msg->id);
@@ -956,6 +1021,10 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
             sb_append_str(&sb, ",\"message\":");
             sb_append_json_string(&sb, err_msg);
             if (msg->error.has_data) {
+                if (!cstr_is_terminated(msg->error.data_json,
+                                        sizeof(msg->error.data_json))) {
+                    return KIRA_RPC_STATUS_SCHEMA;
+                }
                 const char *ds = NULL;
                 size_t dl = 0;
                 rc = validate_trimmed_json(msg->error.data_json, false, &ds, &dl);
@@ -972,6 +1041,7 @@ int kira_rpc_serialize(const kira_rpc_msg_t *msg, char *out, size_t out_cap,
     }
 
     if (sb.overflow) {
+        out[0] = '\0';
         return KIRA_RPC_STATUS_OVERFLOW;
     }
     if (out_len) *out_len = sb.len;
@@ -1193,6 +1263,11 @@ static int parse_error_object(const char *err_json, size_t err_len,
         cur.pos++;
     }
 
+    jcur_skip_ws(&cur);
+    if (cur.pos != cur.len) {
+        return KIRA_RPC_STATUS_SYNTAX;
+    }
+
     if (!seen_code || !seen_message) {
         return KIRA_RPC_STATUS_SCHEMA;
     }
@@ -1284,7 +1359,11 @@ int kira_rpc_parse(const char *json, size_t json_len, kira_rpc_msg_t *out_msg,
         }
 
         jcur_skip_ws(&cur);
-        cur.pos++; /* ':' guaranteed by validator */
+        if (cur.pos >= cur.len || cur.src[cur.pos] != ':') {
+            if (out_rpc_err) *out_rpc_err = KIRA_RPC_ERR_PARSE;
+            return KIRA_RPC_STATUS_SYNTAX;
+        }
+        cur.pos++;
         jcur_skip_ws(&cur);
 
         size_t v_begin = cur.pos;
@@ -1396,11 +1475,19 @@ int kira_rpc_parse(const char *json, size_t json_len, kira_rpc_msg_t *out_msg,
         }
 
         jcur_skip_ws(&cur);
+        if (cur.pos >= cur.len) {
+            if (out_rpc_err) *out_rpc_err = KIRA_RPC_ERR_PARSE;
+            return KIRA_RPC_STATUS_SYNTAX;
+        }
         if (cur.src[cur.pos] == '}') {
             cur.pos++;
             break;
         }
-        cur.pos++; /* ',' */
+        if (cur.src[cur.pos] != ',') {
+            if (out_rpc_err) *out_rpc_err = KIRA_RPC_ERR_PARSE;
+            return KIRA_RPC_STATUS_SYNTAX;
+        }
+        cur.pos++;
     }
 
     if (!seen_jsonrpc) {
@@ -1515,6 +1602,9 @@ int kira_mcp_frame_decode(const char *wire, size_t wire_len,
         }
 
         size_t name_len = (size_t)(colon - line);
+        if (name_len == 0) {
+            return KIRA_RPC_STATUS_SYNTAX;
+        }
         if (name_len == 14 && ascii_ieq_n(line, "Content-Length", 14)) {
             if (found_cl) {
                 return KIRA_RPC_STATUS_SCHEMA;
@@ -1596,6 +1686,10 @@ int kira_mcp_parse_tool_call(const kira_rpc_msg_t *msg,
     if (!msg || !tool_name_out || tool_name_cap == 0 ||
         !args_json_out || args_json_cap == 0) {
         return KIRA_RPC_STATUS_ARGS;
+    }
+    if (!cstr_is_terminated(msg->method, sizeof(msg->method)) ||
+        !cstr_is_terminated(msg->params_json, sizeof(msg->params_json))) {
+        return KIRA_RPC_STATUS_SCHEMA;
     }
     if ((msg->type != KIRA_RPC_MSG_REQUEST &&
          msg->type != KIRA_RPC_MSG_NOTIFICATION) ||
@@ -1749,6 +1843,10 @@ int kira_jsonrpc_check_depth(const char *json, size_t len, size_t max_depth) {
         unsigned char uc = (unsigned char)json[i];
         char c = (char)uc;
 
+        if (uc == 0U) {
+            return -1;
+        }
+
         if (in_string) {
             if (uc < 0x20U) {
                 return -1;
@@ -1822,7 +1920,7 @@ int kira_jsonrpc_validate_tool_name(const char *name) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* RFC-W31-T4 Strict JSON-RPC 2.0 Envelope Validator                         */
+/* Strict JSON-RPC 2.0 Envelope Validator                                    */
 /* ------------------------------------------------------------------------- */
 
 int kira_jsonrpc_validate_request_strict(const char *json, size_t len) {
@@ -1832,105 +1930,96 @@ int kira_jsonrpc_validate_request_strict(const char *json, size_t len) {
     if (len > KIRA_JSONRPC_MAX_BYTES_STRICT) {
         return -EMSGSIZE;
     }
-
-    char stack[KIRA_JSONRPC_MAX_DEPTH_STRICT];
-    size_t depth = 0U;
-    bool in_string = false;
-    bool escaped = false;
-    bool saw_root_obj = false;
-    bool has_jsonrpc = false;
-    bool has_method = false;
-    size_t str_start = 0U;
-
-    for (size_t i = 0U; i < len; i++) {
-        unsigned char uc = (unsigned char)json[i];
-        char c = (char)uc;
-
-        if (uc == 0U) {
-            return -EINVAL;
-        }
-
-        if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                in_string = false;
-                if (depth == 1U && stack[0] == '}') {
-                    size_t j = i + 1U;
-                    while (j < len && is_json_ws(json[j])) {
-                        j++;
-                    }
-                    if (j < len && json[j] == ':') {
-                        size_t key_len = i - str_start;
-                        if (key_len == 7U &&
-                            memcmp(json + str_start, "jsonrpc", 7U) == 0) {
-                            size_t v = j + 1U;
-                            while (v < len && is_json_ws(json[v])) {
-                                v++;
-                            }
-                            if (v + 5U > len || memcmp(json + v, "\"2.0\"", 5U) != 0) {
-                                return -EINVAL;
-                            }
-                            has_jsonrpc = true;
-                        } else if (key_len == 6U &&
-                                   memcmp(json + str_start, "method", 6U) == 0) {
-                            size_t v = j + 1U;
-                            while (v < len && is_json_ws(json[v])) {
-                                v++;
-                            }
-                            if (v + 1U >= len || json[v] != '"' ||
-                                json[v + 1U] == '"') {
-                                return -EINVAL;
-                            }
-                            has_method = true;
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        if (depth == 0U && saw_root_obj) {
-            if (!is_json_ws(c)) {
-                return -EINVAL;
-            }
-            continue;
-        }
-        if (c == '"') {
-            if (depth == 0U) {
-                return -EINVAL;
-            }
-            in_string = true;
-            escaped = false;
-            str_start = i + 1U;
-        } else if (c == '{' || c == '[') {
-            if (depth == 0U) {
-                if (c != '{') {
-                    return -EINVAL;
-                }
-                saw_root_obj = true;
-            }
-            if (depth >= KIRA_JSONRPC_MAX_DEPTH_STRICT) {
-                return -E2BIG;
-            }
-            stack[depth] = (c == '{') ? '}' : ']';
-            depth++;
-        } else if (c == '}' || c == ']') {
-            if (depth == 0U) {
-                return -EINVAL;
-            }
-            depth--;
-            if (stack[depth] != c) {
-                return -EINVAL;
-            }
-        } else if (depth == 0U && !is_json_ws(c)) {
-            return -EINVAL;
-        }
+    if (memchr(json, '\0', len) != NULL) {
+        return -EINVAL;
     }
 
-    if (in_string || depth != 0U || !saw_root_obj) {
+    jcur_t cur = { json, len, 0U };
+    jcur_skip_ws(&cur);
+    if (cur.pos >= cur.len || cur.src[cur.pos] != '{') {
+        return -EINVAL;
+    }
+    cur.pos++;
+    jcur_skip_ws(&cur);
+    if (cur.pos >= cur.len || cur.src[cur.pos] == '}') {
+        return -EINVAL;
+    }
+
+    bool has_jsonrpc = false;
+    bool has_method = false;
+    char key_buf[64];
+
+    for (;;) {
+        jcur_skip_ws(&cur);
+        const char *k_raw = NULL;
+        size_t k_raw_len = 0U;
+        if (jcur_scan_string(&cur, &k_raw, &k_raw_len) != KIRA_RPC_OK) {
+            return -EINVAL;
+        }
+
+        jcur_skip_ws(&cur);
+        if (cur.pos >= cur.len || cur.src[cur.pos] != ':') {
+            return -EINVAL;
+        }
+        cur.pos++;
+        jcur_skip_ws(&cur);
+
+        size_t v_begin = cur.pos;
+        bool depth_exceeded = false;
+        int rc = jcur_skip_value_bounded(&cur, 1U, KIRA_JSONRPC_MAX_DEPTH_STRICT,
+                                         &depth_exceeded);
+        if (depth_exceeded) {
+            return -E2BIG;
+        }
+        if (rc != KIRA_RPC_OK) {
+            return -EINVAL;
+        }
+        const char *vs = cur.src + v_begin;
+        size_t vl = cur.pos - v_begin;
+
+        int urc = kira_json_unescape_str(k_raw, k_raw_len, key_buf,
+                                         sizeof(key_buf), NULL);
+        if (urc == KIRA_RPC_STATUS_ESCAPE) {
+            return -EINVAL;
+        }
+        if (urc == KIRA_RPC_OK) {
+            if (strcmp(key_buf, "jsonrpc") == 0) {
+                if (has_jsonrpc || vl < 2U || vs[0] != '"' ||
+                    vs[vl - 1U] != '"') {
+                    return -EINVAL;
+                }
+                char ver[16];
+                if (kira_json_unescape_str(vs + 1, vl - 2U, ver, sizeof(ver),
+                                           NULL) != KIRA_RPC_OK ||
+                    strcmp(ver, KIRA_RPC_VERSION) != 0) {
+                    return -EINVAL;
+                }
+                has_jsonrpc = true;
+            } else if (strcmp(key_buf, "method") == 0) {
+                if (has_method || vl <= 2U || vs[0] != '"' ||
+                    vs[vl - 1U] != '"') {
+                    return -EINVAL;
+                }
+                has_method = true;
+            }
+        }
+
+        jcur_skip_ws(&cur);
+        if (cur.pos >= cur.len) {
+            return -EINVAL;
+        }
+        if (cur.src[cur.pos] == '}') {
+            cur.pos++;
+            break;
+        }
+        if (cur.src[cur.pos] != ',') {
+            return -EINVAL;
+        }
+        cur.pos++;
+    }
+
+    jcur_skip_ws(&cur);
+    if (cur.pos != cur.len) {
         return -EINVAL;
     }
     if (!has_jsonrpc || !has_method) {

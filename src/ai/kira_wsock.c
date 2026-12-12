@@ -409,6 +409,19 @@ static void ws_trim_slice(const char **p, size_t *len) {
     *len = n;
 }
 
+/* Reject empty header field-names and RFC 9110/7230 illegal whitespace in field-names. */
+static bool ws_is_valid_header_name(const char *name, size_t len) {
+    if (len == 0U) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] == ' ' || name[i] == '\t') {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Check if a comma-separated HTTP header value contains token (case-insensitive) */
 static bool ws_header_has_token(const char *val, size_t val_len, const char *token) {
     size_t i = 0;
@@ -444,10 +457,12 @@ static const char *ws_find_header_end(const char *buf, size_t len) {
 }
 
 static bool ws_copy_slice(char *dst, size_t dst_cap, const char *src, size_t src_len) {
-    if (src_len + 1U > dst_cap) {
+    if (dst_cap == 0U || src_len >= dst_cap) {
         return false;
     }
-    memcpy(dst, src, src_len);
+    if (src_len > 0U) {
+        memcpy(dst, src, src_len);
+    }
     dst[src_len] = '\0';
     return true;
 }
@@ -621,7 +636,9 @@ int kira_wsock_parse_handshake_req(const char *http_req, size_t req_len,
 
         const char *name = p;
         size_t name_len = (size_t)(colon - p);
-        ws_trim_slice(&name, &name_len);
+        if (!ws_is_valid_header_name(name, name_len)) {
+            return KIRA_WSOCK_ERR_HANDSHAKE;
+        }
 
         const char *val = colon + 1U;
         size_t val_len = (size_t)(nl - val);
@@ -781,6 +798,9 @@ int kira_wsock_verify_handshake_resp(const char *http_resp, size_t resp_len,
         !isdigit((unsigned char)p[11])) {
         return KIRA_WSOCK_ERR_HANDSHAKE;
     }
+    if (sline_len > 12U && p[12] != ' ') {
+        return KIRA_WSOCK_ERR_HANDSHAKE;
+    }
     out->status_code = (p[9] - '0') * 100 + (p[10] - '0') * 10 + (p[11] - '0');
     if (out->status_code != 101) {
         return KIRA_WSOCK_ERR_HANDSHAKE;
@@ -807,7 +827,9 @@ int kira_wsock_verify_handshake_resp(const char *http_resp, size_t resp_len,
 
         const char *name = p;
         size_t name_len = (size_t)(colon - p);
-        ws_trim_slice(&name, &name_len);
+        if (!ws_is_valid_header_name(name, name_len)) {
+            return KIRA_WSOCK_ERR_HANDSHAKE;
+        }
 
         const char *val = colon + 1U;
         size_t val_len = (size_t)(nl - val);
@@ -1041,6 +1063,10 @@ int kira_wsock_decode_header(const uint8_t *in_buf, size_t in_len,
         pos += 4U;
     }
 
+    if (plen > (uint64_t)(SIZE_MAX - pos)) {
+        return KIRA_WSOCK_ERR_OVERFLOW;
+    }
+
     out_frame->payload_len = plen;
     out_frame->payload = NULL;
 
@@ -1202,7 +1228,7 @@ int kira_wsock_encode_close(uint16_t status_code, const char *reason,
     }
 
     size_t reason_len = reason ? strlen(reason) : 0;
-    if (reason_len + 2U > KIRA_WSOCK_MAX_CTRL_PAYLOAD) {
+    if (reason_len > KIRA_WSOCK_MAX_CTRL_PAYLOAD - 2U) {
         return KIRA_WSOCK_ERR_PROTOCOL;
     }
     if (reason_len > 0 &&

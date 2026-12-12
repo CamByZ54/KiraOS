@@ -47,6 +47,12 @@ static void latch_fault(kira_sse_parser_t *p) {
     buf_reset(&p->event_buf);
 }
 
+static bool sse_is_fatal_rc(int rc) {
+    return rc == KIRA_SSE_ERR_LINE_TOO_LONG ||
+           rc == KIRA_SSE_ERR_DATA_TOO_LARGE ||
+           rc == KIRA_SSE_ERR_NOMEM;
+}
+
 static int buf_reserve(kira_sse_buf_t *b, size_t needed) {
     /* Need space for `needed` bytes plus NUL terminator */
     if (needed >= SIZE_MAX) {
@@ -504,7 +510,7 @@ int kira_sse_feed_ex(kira_sse_parser_t *parser, const char *chunk, size_t len,
                 }
                 int rc = flush_partial_bom(parser);
                 if (rc != KIRA_SSE_OK) {
-                    if (rc == KIRA_SSE_ERR_LINE_TOO_LONG || rc == KIRA_SSE_ERR_DATA_TOO_LARGE) {
+                    if (sse_is_fatal_rc(rc)) {
                         latch_fault(parser);
                     }
                     if (out_consumed != NULL) {
@@ -521,7 +527,7 @@ int kira_sse_feed_ex(kira_sse_parser_t *parser, const char *chunk, size_t len,
                 }
                 int rc = flush_partial_bom(parser);
                 if (rc != KIRA_SSE_OK) {
-                    if (rc == KIRA_SSE_ERR_LINE_TOO_LONG || rc == KIRA_SSE_ERR_DATA_TOO_LARGE) {
+                    if (sse_is_fatal_rc(rc)) {
                         latch_fault(parser);
                     }
                     if (out_consumed != NULL) {
@@ -536,7 +542,7 @@ int kira_sse_feed_ex(kira_sse_parser_t *parser, const char *chunk, size_t len,
         consumed++;
         parser->stats.bytes_fed++;
         if (rc != KIRA_SSE_OK) {
-            if (rc == KIRA_SSE_ERR_LINE_TOO_LONG || rc == KIRA_SSE_ERR_DATA_TOO_LARGE) {
+            if (sse_is_fatal_rc(rc)) {
                 latch_fault(parser);
             }
             if (out_consumed != NULL) {
@@ -575,7 +581,7 @@ int kira_sse_finish(kira_sse_parser_t *parser) {
     if (parser->bom_state != BOM_DONE) {
         rc = flush_partial_bom(parser);
         if (rc != KIRA_SSE_OK) {
-            if (rc == KIRA_SSE_ERR_LINE_TOO_LONG || rc == KIRA_SSE_ERR_DATA_TOO_LARGE) {
+            if (sse_is_fatal_rc(rc)) {
                 latch_fault(parser);
             }
             return rc;
@@ -587,7 +593,7 @@ int kira_sse_finish(kira_sse_parser_t *parser) {
     if (parser->line_buf.len > 0U) {
         rc = process_line(parser);
         if (rc != KIRA_SSE_OK) {
-            if (rc == KIRA_SSE_ERR_LINE_TOO_LONG || rc == KIRA_SSE_ERR_DATA_TOO_LARGE) {
+            if (sse_is_fatal_rc(rc)) {
                 latch_fault(parser);
             }
             return rc;

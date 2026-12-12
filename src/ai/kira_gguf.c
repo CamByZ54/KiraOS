@@ -168,6 +168,9 @@ static int kira_gguf_wr_f64(kira_gguf_writer_t *w, double v) {
  * -------------------------------------------------------------------------- */
 
 static int kira_gguf_str_copy(kira_gguf_str_t *dst, const char *src, size_t len) {
+    if (!dst || (len > 0U && !src)) {
+        return KIRA_GGUF_ERR_ARGS;
+    }
     if (len > KIRA_GGUF_MAX_STRING_LEN) {
         return KIRA_GGUF_ERR_LIMIT;
     }
@@ -175,7 +178,7 @@ static int kira_gguf_str_copy(kira_gguf_str_t *dst, const char *src, size_t len)
     if (!copy) {
         return KIRA_GGUF_ERR_NOMEM;
     }
-    if (len > 0) {
+    if (len > 0U) {
         memcpy(copy, src, len);
     }
     copy[len] = '\0';
@@ -208,7 +211,10 @@ static int kira_gguf_rd_str(kira_gguf_reader_t *r, kira_gguf_str_t *out) {
 static int kira_gguf_wr_str(kira_gguf_writer_t *w, const kira_gguf_str_t *s) {
     int rc = kira_gguf_wr_u64(w, (uint64_t)s->len);
     if (rc != KIRA_GGUF_OK) return rc;
-    if (s->len > 0) {
+    if (s->len > 0U) {
+        if (!s->data) {
+            return KIRA_GGUF_ERR_ARGS;
+        }
         return kira_gguf_wr_bytes(w, s->data, s->len);
     }
     return KIRA_GGUF_OK;
@@ -320,6 +326,10 @@ static int kira_gguf_calc_header_bytes(const kira_gguf_file_t *gguf, uint64_t *o
     if (!gguf || !out_bytes) {
         return KIRA_GGUF_ERR_ARGS;
     }
+    if ((gguf->kv_count > 0U && !gguf->kvs) ||
+        (gguf->tensor_count > 0U && !gguf->tensors)) {
+        return KIRA_GGUF_ERR_ARGS;
+    }
     /* Header: magic (4) + version (4) + tensor_count (8) + kv_count (8) = 24 */
     uint64_t total = 24U;
 
@@ -343,6 +353,9 @@ static int kira_gguf_calc_header_bytes(const kira_gguf_file_t *gguf, uint64_t *o
                 return KIRA_GGUF_ERR_OVERFLOW;
             }
             if (arr->elem_type == KIRA_GGUF_TYPE_STRING) {
+                if (arr->len > 0U && !arr->data.str) {
+                    return KIRA_GGUF_ERR_ARGS;
+                }
                 for (size_t j = 0; j < arr->len; j++) {
                     if (!kira_gguf_add_u64_checked(total, 8U, &total) ||
                         !kira_gguf_add_u64_checked(total, (uint64_t)arr->data.str[j].len, &total)) {
@@ -440,13 +453,15 @@ void kira_gguf_free(kira_gguf_file_t *gguf) {
 }
 
 const kira_gguf_kv_t *kira_gguf_find_kv(const kira_gguf_file_t *gguf, const char *key) {
-    if (!gguf || !key) {
+    if (!gguf || !key || (gguf->kv_count > 0U && !gguf->kvs)) {
         return NULL;
     }
     size_t klen = strlen(key);
     for (size_t i = 0; i < gguf->kv_count; i++) {
         if (gguf->kvs[i].key.len == klen &&
-            memcmp(gguf->kvs[i].key.data, key, klen) == 0) {
+            (klen == 0U ||
+             (gguf->kvs[i].key.data != NULL &&
+              memcmp(gguf->kvs[i].key.data, key, klen) == 0))) {
             return &gguf->kvs[i];
         }
     }
@@ -455,13 +470,15 @@ const kira_gguf_kv_t *kira_gguf_find_kv(const kira_gguf_file_t *gguf, const char
 
 const kira_gguf_tensor_info_t *kira_gguf_find_tensor(const kira_gguf_file_t *gguf,
                                                      const char *name) {
-    if (!gguf || !name) {
+    if (!gguf || !name || (gguf->tensor_count > 0U && !gguf->tensors)) {
         return NULL;
     }
     size_t nlen = strlen(name);
     for (size_t i = 0; i < gguf->tensor_count; i++) {
         if (gguf->tensors[i].name.len == nlen &&
-            memcmp(gguf->tensors[i].name.data, name, nlen) == 0) {
+            (nlen == 0U ||
+             (gguf->tensors[i].name.data != NULL &&
+              memcmp(gguf->tensors[i].name.data, name, nlen) == 0))) {
             return &gguf->tensors[i];
         }
     }
@@ -538,6 +555,9 @@ static int kira_gguf_parse_array(kira_gguf_reader_t *r, kira_gguf_array_t *arr) 
         if (len > rem / 8U) {
             return KIRA_GGUF_ERR_TRUNCATED;
         }
+        if ((size_t)len > SIZE_MAX / sizeof(kira_gguf_str_t)) {
+            return KIRA_GGUF_ERR_OVERFLOW;
+        }
         arr->data.str = (kira_gguf_str_t *)calloc((size_t)len, sizeof(kira_gguf_str_t));
         if (!arr->data.str) {
             return KIRA_GGUF_ERR_NOMEM;
@@ -557,6 +577,10 @@ static int kira_gguf_parse_array(kira_gguf_reader_t *r, kira_gguf_array_t *arr) 
     }
     if (len > rem / wire_sz) {
         return KIRA_GGUF_ERR_TRUNCATED;
+    }
+    size_t host_sz = (arr->elem_type == KIRA_GGUF_TYPE_BOOL) ? sizeof(bool) : wire_sz;
+    if ((size_t)len > SIZE_MAX / host_sz) {
+        return KIRA_GGUF_ERR_OVERFLOW;
     }
 
     switch (arr->elem_type) {
@@ -801,14 +825,23 @@ int kira_gguf_parse(const uint8_t *buf, size_t buf_len, kira_gguf_file_t *out) {
         return rc;
     }
 
+    /* Minimum wire footprint: 13B per KV + 32B per tensor must fit in remaining buffer */
+    uint64_t min_kv_bytes = 0ULL;
+    uint64_t min_tensor_bytes = 0ULL;
+    uint64_t min_total_bytes = 0ULL;
+    if (!kira_gguf_mul_u64_checked(kv_count, 13ULL, &min_kv_bytes) ||
+        !kira_gguf_mul_u64_checked(tensor_count, 32ULL, &min_tensor_bytes) ||
+        !kira_gguf_add_u64_checked(min_kv_bytes, min_tensor_bytes, &min_total_bytes)) {
+        return KIRA_GGUF_ERR_OVERFLOW;
+    }
+    if (min_total_bytes > (uint64_t)(r.len - r.pos)) {
+        return KIRA_GGUF_ERR_TRUNCATED;
+    }
+
     out->version = version;
     out->alignment = KIRA_GGUF_DEFAULT_ALIGNMENT;
 
     if (kv_count > 0U) {
-        /* Minimum wire size per KV: u64 key_len (8) + u32 val_type (4) + 1B payload = 13 */
-        if (kv_count > (uint64_t)((r.len - r.pos) / 13U)) {
-            return KIRA_GGUF_ERR_TRUNCATED;
-        }
         out->kvs = (kira_gguf_kv_t *)calloc((size_t)kv_count, sizeof(kira_gguf_kv_t));
         if (!out->kvs) {
             kira_gguf_free(out);
@@ -882,6 +915,14 @@ int kira_gguf_parse(const uint8_t *buf, size_t buf_len, kira_gguf_file_t *out) {
         return KIRA_GGUF_ERR_OVERFLOW;
     }
 
+    for (size_t i = 0; i < out->tensor_count; i++) {
+        uint64_t abs_off = 0ULL;
+        if (!kira_gguf_add_u64_checked(out->data_offset, out->tensors[i].offset, &abs_off)) {
+            kira_gguf_free(out);
+            return KIRA_GGUF_ERR_OVERFLOW;
+        }
+    }
+
     kira_gguf_tensor_hist_t hist;
     rc = kira_gguf_validate_histogram(out, &hist);
     if (rc != KIRA_GGUF_OK) {
@@ -900,6 +941,10 @@ static int kira_gguf_write_array(kira_gguf_writer_t *w, const kira_gguf_array_t 
     if (rc != KIRA_GGUF_OK) return rc;
     rc = kira_gguf_wr_u64(w, (uint64_t)arr->len);
     if (rc != KIRA_GGUF_OK) return rc;
+
+    if (arr->len > 0U && !arr->data.raw) {
+        return KIRA_GGUF_ERR_ARGS;
+    }
 
     for (size_t i = 0; i < arr->len; i++) {
         switch (arr->elem_type) {
@@ -1038,6 +1083,9 @@ int kira_gguf_serialize(const kira_gguf_file_t *gguf,
     }
 
     /* Pad with zero bytes to the alignment boundary */
+    if (w.pos > (size_t)total_aligned) {
+        return KIRA_GGUF_ERR_OVERFLOW;
+    }
     size_t pad_bytes = (size_t)total_aligned - w.pos;
     rc = kira_gguf_wr_zeros(&w, pad_bytes);
     if (rc != KIRA_GGUF_OK) return rc;
@@ -1056,7 +1104,13 @@ static int kira_gguf_reserve_kv(kira_gguf_file_t *gguf, kira_gguf_kv_t **out_slo
         return KIRA_GGUF_ERR_LIMIT;
     }
     if (gguf->kv_count == gguf->kv_cap) {
-        size_t new_cap = (gguf->kv_cap == 0U) ? 8U : (gguf->kv_cap * 2U);
+        size_t new_cap = (gguf->kv_cap == 0U) ? 8U
+                       : ((gguf->kv_cap > (size_t)KIRA_GGUF_MAX_KVS / 2U)
+                              ? (size_t)KIRA_GGUF_MAX_KVS
+                              : (gguf->kv_cap * 2U));
+        if (new_cap <= gguf->kv_cap || new_cap > SIZE_MAX / sizeof(kira_gguf_kv_t)) {
+            return KIRA_GGUF_ERR_OVERFLOW;
+        }
         kira_gguf_kv_t *grown = (kira_gguf_kv_t *)realloc(gguf->kvs, new_cap * sizeof(kira_gguf_kv_t));
         if (!grown) {
             return KIRA_GGUF_ERR_NOMEM;
@@ -1278,6 +1332,10 @@ int kira_gguf_add_kv_array(kira_gguf_file_t *gguf,
                     kira_gguf_kv_free(kv);
                     return KIRA_GGUF_ERR_TYPE;
             }
+            if (count > SIZE_MAX / c_elem_sz) {
+                kira_gguf_kv_free(kv);
+                return KIRA_GGUF_ERR_OVERFLOW;
+            }
             void *buf = malloc(count * c_elem_sz);
             if (!buf) {
                 kira_gguf_kv_free(kv);
@@ -1308,7 +1366,13 @@ int kira_gguf_add_tensor(kira_gguf_file_t *gguf,
     if (gguf->tensor_count >= KIRA_GGUF_MAX_TENSORS) return KIRA_GGUF_ERR_LIMIT;
 
     if (gguf->tensor_count == gguf->tensor_cap) {
-        size_t new_cap = (gguf->tensor_cap == 0U) ? 8U : (gguf->tensor_cap * 2U);
+        size_t new_cap = (gguf->tensor_cap == 0U) ? 8U
+                       : ((gguf->tensor_cap > (size_t)KIRA_GGUF_MAX_TENSORS / 2U)
+                              ? (size_t)KIRA_GGUF_MAX_TENSORS
+                              : (gguf->tensor_cap * 2U));
+        if (new_cap <= gguf->tensor_cap || new_cap > SIZE_MAX / sizeof(kira_gguf_tensor_info_t)) {
+            return KIRA_GGUF_ERR_OVERFLOW;
+        }
         kira_gguf_tensor_info_t *grown = (kira_gguf_tensor_info_t *)realloc(
             gguf->tensors, new_cap * sizeof(kira_gguf_tensor_info_t));
         if (!grown) {
@@ -1411,7 +1475,7 @@ int kira_gguf_validate_mxfp4_tensor(uint64_t ne0,
 }
 
 /* --------------------------------------------------------------------------
- * Wave 22 Team 4 P0/P1 Hardening: Header Bounds & Overflow-Safe Tensor Sizing
+ * Header Bounds & Overflow-Safe Tensor Sizing
  * -------------------------------------------------------------------------- */
 
 int kira_gguf_validate_header_bounds(uint32_t version,
@@ -1545,7 +1609,7 @@ const char *kira_gguf_strerror(int err) {
 }
 
 /* --------------------------------------------------------------------------
- * RFC-W11 GGUF mmap / madvise loader
+ * GGUF mmap / madvise loader
  * -------------------------------------------------------------------------- */
 
 int kira_gguf_open_mmap(const char *path, kira_gguf_mmap_t *out) {
@@ -1685,7 +1749,7 @@ int kira_gguf_open_mmap_fd(int fd, kira_gguf_mmap_t *out) {
     }
 
     /*
-     * RFC-W15-T4-A: SIGBUS-safe fallback for unsealed FDs or files > 64 MiB.
+     * SIGBUS-safe fallback for unsealed FDs or files > 64 MiB.
      * Read bounded bytes via pread() into a private heap buffer so a peer
      * truncating an unsealed FD mid-parse can never trigger SIGBUS.
      */
@@ -1807,7 +1871,7 @@ void kira_gguf_close_mmap(kira_gguf_mmap_t *m) {
 }
 
 /* --------------------------------------------------------------------------
- * AI Cycle 8 H2: Multi-Shard Sliding-Window GGUF Loader (unblocks 64 MiB cap)
+ * Multi-Shard Sliding-Window GGUF Loader
  * -------------------------------------------------------------------------- */
 
 int kira_gguf_shard_win_init(kira_gguf_shard_win_t *w,
@@ -1966,7 +2030,7 @@ int kira_gguf_shard_win_selftest(void) {
 }
 
 /* --------------------------------------------------------------------------
- * RFC-W29-T4 I2: Hardened Zero-Copy GGUF Context & Monotonic Span Validator
+ * Hardened Zero-Copy GGUF Context & Monotonic Span Validator
  * Pure C11, zero heap allocations, anti-SIGBUS sealed-mmap / bounded pread.
  * -------------------------------------------------------------------------- */
 
@@ -2063,7 +2127,7 @@ int kira_gguf_zc_validate_spans_monotonic(const uint64_t *offsets,
             return -EINVAL;
         }
         uint64_t span_end = 0ULL;
-        if (__builtin_add_overflow(off, sz, &span_end)) {
+        if (!kira_gguf_add_u64_checked(off, sz, &span_end)) {
             return -EINVAL;
         }
         if (span_end > data_section_size) {
@@ -2109,7 +2173,7 @@ int kira_gguf_zc_validate_vocab_slice(const kira_gguf_zc_ctx_t *ctx,
     }
 
     uint64_t end_off = 0ULL;
-    if (__builtin_add_overflow(slice->offset, (uint64_t)slice->length, &end_off)) {
+    if (!kira_gguf_add_u64_checked(slice->offset, (uint64_t)slice->length, &end_off)) {
         return -EINVAL;
     }
     if (end_off > (uint64_t)ctx->file_size) {
@@ -2317,7 +2381,7 @@ int kira_gguf_zc_w29_selftest(void) {
 }
 
 /* --------------------------------------------------------------------------
- * RFC-W31-T4: Strict GGUF v2/v3 Header, KV & Tensor Bounds Validator
+ * Strict GGUF v2/v3 Header, KV & Tensor Bounds Validator
  * Pure C11, 0 B static BSS, integer-overflow & minimum-footprint checked.
  * -------------------------------------------------------------------------- */
 
@@ -2413,7 +2477,7 @@ int kira_gguf_w31_selftest(void) {
 }
 
 /* --------------------------------------------------------------------------
- * Wave 47 X7 Kira-ZeroAlloc-AI-Core: Fixed-Arena Allocator & GGUF v3 Validator
+ * Fixed-Arena Allocator & GGUF v3 Header Validator
  * Pure C11, 0 B static BSS, zero malloc/calloc, zero VLAs, overflow-hardened.
  * -------------------------------------------------------------------------- */
 
