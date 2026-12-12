@@ -1,4 +1,4 @@
-# KiraOS Engineering & Multi-Head Contributor Guide (v2.0)
+# KiraOS Engineering & Multi-Head Contributor Guide (v0.1.0-alpha)
 
 This repository is developed collaboratively by human maintainers and autonomous engineering heads. Every contributor (human or AI) MUST follow these standards.
 
