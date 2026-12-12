@@ -1,8 +1,7 @@
 /*
- * KiraOS v2.7.0 — Zero-Fragmentation Bump Arena & Fixed-Size Slab Allocator
- * with 64-bit Canary Guard, Double-Free Detection & Leak Detector.
- *
- * All public symbols are prefixed with `kira_arena_` / `KIRA_ARENA_`.
+ * KiraOS — Zero-Fragmentation Bump Arena, Fixed-Size Slab Allocator
+ * (with 64-bit Canary Guard, Double-Free & Leak Detection), and
+ * Kira-MemArena-Sandbox Out-of-Band 32-bit VAD & SUD Gate.
  */
 
 #ifndef KIRA_MEM_ARENA_H
@@ -21,13 +20,17 @@ extern "C" {
  * ========================================================================= */
 
 typedef enum kira_arena_status {
-    KIRA_ARENA_OK                 = 0,
-    KIRA_ARENA_ERR_INVALID_ARG    = -1,
-    KIRA_ARENA_ERR_OOM            = -2,
-    KIRA_ARENA_ERR_INVALID_PTR    = -3,
-    KIRA_ARENA_ERR_DOUBLE_FREE    = -4,
-    KIRA_ARENA_ERR_CANARY_CORRUPT = -5,
-    KIRA_ARENA_ERR_BUFFER_TOO_SMALL = -6
+    KIRA_ARENA_OK                   = 0,
+    KIRA_ARENA_ERR_INVALID_ARG      = -1,
+    KIRA_ARENA_ERR_OOM              = -2,
+    KIRA_ARENA_ERR_INVALID_PTR      = -3,
+    KIRA_ARENA_ERR_DOUBLE_FREE      = -4,
+    KIRA_ARENA_ERR_CANARY_CORRUPT   = -5,
+    KIRA_ARENA_ERR_BUFFER_TOO_SMALL = -6,
+    KIRA_ARENA_ERR_OVERLAP          = -7,
+    KIRA_ARENA_ERR_OUT_OF_RANGE     = -8,
+    KIRA_ARENA_ERR_NOT_FOUND        = -9,
+    KIRA_ARENA_ERR_TABLE_FULL       = -10
 } kira_arena_status_t;
 
 /* =========================================================================
@@ -234,6 +237,129 @@ size_t kira_arena_slab_active_count(const kira_arena_slab_t *slab);
  */
 kira_arena_status_t kira_arena_slab_get_stats(const kira_arena_slab_t *slab,
                                               kira_arena_slab_stats_t *out_stats);
+
+/* =========================================================================
+ * Kira-MemArena-Sandbox: Out-of-Band 32-bit VAD Table & SUD Selector Gate
+ * ========================================================================= */
+
+#define KIRA_VAD_PAGE_SIZE      UINT64_C(0x1000)
+#define KIRA_VAD_APERTURE_MIN   UINT64_C(0x00010000)
+#define KIRA_VAD_APERTURE_MAX   UINT64_C(0xFFFF0000)
+#define KIRA_VAD_MAX_ENTRIES    256U
+
+#define KIRA_SUD_HOST_FLOOR     UINT64_C(0x100000000)
+#define KIRA_SUD_SELECTOR_ALLOW ((uint8_t)0U)
+#define KIRA_SUD_SELECTOR_BLOCK ((uint8_t)1U)
+
+typedef enum kira_vm_tag {
+    KIRA_VM_TAG_CODE     = 1,
+    KIRA_VM_TAG_HEAP     = 2,
+    KIRA_VM_TAG_STACK    = 3,
+    KIRA_VM_TAG_WIN32_PE = 4,
+    KIRA_VM_TAG_DOS_LOW  = 5
+} kira_vm_tag_t;
+
+typedef struct kira_vad_entry {
+    uint64_t      base;
+    uint64_t      size;
+    kira_vm_tag_t tag;
+} kira_vad_entry_t;
+
+/**
+ * Caller-owned out-of-band sorted Virtual Address Descriptor (VAD) table
+ * governing the 32-bit guest aperture [0x00010000, 0xFFFF0000).
+ * Keeps zero metadata inside guest memory and requires zero static .bss.
+ */
+typedef struct kira_arena_vad_table {
+    kira_vad_entry_t entries[KIRA_VAD_MAX_ENTRIES];
+    size_t           count;
+    uint64_t         aperture_min;
+    uint64_t         aperture_max;
+    uint64_t         total_reserved_bytes;
+    bool             initialized;
+} kira_arena_vad_table_t;
+
+/**
+ * Initialize a caller-owned VAD table over [0x00010000, 0xFFFF0000).
+ */
+kira_arena_status_t kira_vad_init(kira_arena_vad_table_t *table);
+
+/**
+ * Allocate a non-overlapping, page-aligned region inside the 32-bit guest
+ * aperture using deterministic bottom-up or MEM_TOP_DOWN placement.
+ *
+ * Rejects zero or non-page-aligned sizes, non-power-of-two or sub-page
+ * alignments, invalid VM tags, arithmetic overflow, or exhausted space.
+ */
+kira_arena_status_t kira_vad_alloc(kira_arena_vad_table_t *table,
+                                   uint64_t size,
+                                   uint64_t align,
+                                   kira_vm_tag_t tag,
+                                   bool top_down,
+                                   uint64_t *out_base);
+
+/**
+ * Reserve a fixed guest address range [base, base + size) with
+ * MAP_FIXED_NOREPLACE semantics.
+ *
+ * Rejects zero or non-page-aligned base/size, ranges outside
+ * [0x00010000, 0xFFFF0000), arithmetic overflow, or any overlap with an
+ * existing VAD entry.
+ */
+kira_arena_status_t kira_vad_reserve_fixed(kira_arena_vad_table_t *table,
+                                           uint64_t base,
+                                           uint64_t size,
+                                           kira_vm_tag_t tag);
+
+/**
+ * Release the VAD entry starting at exact `base`.
+ */
+kira_arena_status_t kira_vad_free(kira_arena_vad_table_t *table,
+                                  uint64_t base);
+
+/**
+ * Look up the VAD entry containing `addr` (`base <= addr < base + size`).
+ * Returns NULL if `addr` is unmapped or outside the guest aperture.
+ */
+const kira_vad_entry_t *kira_vad_lookup(const kira_arena_vad_table_t *table,
+                                        uint64_t addr);
+
+/**
+ * Syscall User Dispatch (SUD) gate state for separating host runtime
+ * syscalls from intercepted legacy guest syscalls.
+ *
+ * The dispatcher exclusion region [disp_start, disp_end) must lie strictly
+ * above the 4 GiB guest boundary (0x100000000ULL).
+ */
+typedef struct kira_sud_gate {
+    uint64_t disp_start;
+    uint64_t disp_end;
+    uint8_t  selector;
+} kira_sud_gate_t;
+
+/**
+ * Validate and initialize a caller-owned SUD gate.
+ */
+kira_arena_status_t kira_sud_gate_init(kira_sud_gate_t *gate,
+                                       uint64_t disp_start,
+                                       uint64_t disp_end,
+                                       uint8_t initial_selector);
+
+/**
+ * Return true if the SUD gate has a valid host dispatcher exclusion region
+ * strictly above 0x100000000ULL and a valid selector byte (ALLOW or BLOCK).
+ */
+bool kira_sud_gate_is_valid(const kira_sud_gate_t *gate);
+
+/**
+ * Evaluate whether a syscall executed at instruction pointer `pc` must be
+ * intercepted by the SUD gate.
+ *
+ * Fails closed (returns true) if `gate` is NULL, its exclusion region is
+ * invalid or does not lie strictly above 0x100000000ULL, or `selector` is
+ * neither KIRA_SUD_SELECTOR_ALLOW nor KIRA_SUD_SELECTOR_BLOCK.
+ */
+bool kira_sud_should_intercept(const kira_sud_gate_t *gate, uint64_t pc);
 
 #ifdef __cplusplus
 }

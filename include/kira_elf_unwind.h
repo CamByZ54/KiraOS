@@ -23,6 +23,7 @@ extern "C" {
 #define KIRA_UNWIND_MAX_REGS           32U
 #define KIRA_UNWIND_MAX_AUG_LEN        32U
 #define KIRA_UNWIND_MAX_STATE_STACK     8U
+#define KIRA_UNWIND_REG_CAPACITY       64U
 
 /* Status / error codes */
 #define KIRA_UNWIND_OK                  0
@@ -33,6 +34,13 @@ extern "C" {
 #define KIRA_UNWIND_ERR_MALFORMED      -5
 #define KIRA_UNWIND_ERR_CAPACITY       -6
 #define KIRA_UNWIND_ERR_NOT_FOUND      -7
+#define KIRA_UNWIND_ERR_SEALED         -8
+#define KIRA_UNWIND_ERR_UNSEALED       -9
+#define KIRA_UNWIND_ERR_OVERLAP       -10
+#define KIRA_UNWIND_ERR_STACK_BOUNDS  -11
+#define KIRA_UNWIND_ERR_STACK_PIVOT   -12
+#define KIRA_UNWIND_ERR_ALIGNMENT     -13
+#define KIRA_UNWIND_ERR_PC_INVALID    -14
 
 /* x86_64 System V ABI DWARF register numbers */
 #define KIRA_UNWIND_REG_RAX             0U
@@ -215,6 +223,96 @@ int kira_unwind_resolve_pc(const kira_unwind_table_t *table,
  * (e.g. 6 -> "rbp", 7 -> "rsp", 16 -> "rip"), or "unknown" if out of range.
  */
 const char *kira_unwind_reg_name(uint32_t dwarf_reg);
+
+/* -------------------------------------------------------------------------
+ * Kira-UnwindBridge: Cross-ABI Unwind Registry & Step Validator
+ *
+ * Caller-owned, zero-BSS registry unifying System V DWARF, Win64 unwind
+ * metadata, Darwin compact unwind, and signal-frame trampolines behind a
+ * sealed, lock-free O(log N) lookup table and monotonic stack-step verifier.
+ * ------------------------------------------------------------------------- */
+
+/* Supported calling-convention / unwind metadata ABIs */
+typedef enum {
+    KIRA_ABI_SYSV   = 0,
+    KIRA_ABI_WIN64  = 1,
+    KIRA_ABI_DARWIN = 2,
+    KIRA_ABI_SIGNAL = 3
+} kira_unwind_abi_t;
+
+/* Canonical frame descriptor flags */
+#define KIRA_FRAME_FLAG_NONE          0x0000U
+#define KIRA_FRAME_FLAG_EXECUTABLE    0x0001U /* Sealed executable code interval */
+#define KIRA_FRAME_FLAG_SIGNAL_FRAME  0x0002U /* Async signal trampoline frame */
+#define KIRA_FRAME_FLAG_FRAME_PTR     0x0004U /* Frame-pointer chain active */
+#define KIRA_FRAME_FLAG_LEAF          0x0008U /* Leaf frame without stack alloc */
+#define KIRA_FRAME_FLAG_NO_EXEC       0x0010U /* Explicitly non-executable region */
+
+/* Compact canonical cross-ABI frame descriptor (32 bytes, natural alignment) */
+typedef struct {
+    uint64_t pc_start;
+    uint64_t pc_end;
+    int32_t  cfa_offset;
+    int32_t  ra_offset;
+    uint16_t abi;
+    uint16_t flags;
+    uint32_t reg_mask;
+} kira_frame_rule_t;
+
+/* Caller-owned fixed-capacity sorted unwind rule registry (0 B global .bss) */
+typedef struct {
+    kira_frame_rule_t rules[KIRA_UNWIND_REG_CAPACITY];
+    size_t            count;
+    bool              sealed;
+} kira_unwind_registry_t;
+
+/*
+ * Initialize a caller-owned unwind registry to an empty, unsealed state.
+ */
+int kira_unwind_reg_init(kira_unwind_registry_t *reg);
+
+/*
+ * Insert a canonical frame rule into an unsealed registry while maintaining
+ * strictly sorted, non-overlapping half-open intervals [pc_start, pc_end).
+ * Rejects post-seal mutations, empty/inverted ranges (pc_end <= pc_start),
+ * unknown ABIs, overlapping intervals, and capacity exhaustion.
+ */
+int kira_unwind_reg_add(kira_unwind_registry_t *reg,
+                        const kira_frame_rule_t *rule);
+
+/*
+ * Seal the registry against further mutations and publish its sorted rules
+ * for lock-free, async-signal-safe lookups. Idempotent once sealed.
+ */
+int kira_unwind_reg_seal(kira_unwind_registry_t *reg);
+
+/*
+ * Lock-free, async-signal-safe O(log N) binary search for the rule covering
+ * `pc` (pc_start <= pc < pc_end). Returns NULL if `reg` is NULL, unsealed,
+ * empty, or if no rule covers `pc`.
+ */
+const kira_frame_rule_t *kira_unwind_reg_lookup(
+    const kira_unwind_registry_t *reg, uint64_t pc);
+
+/*
+ * Validate a single unwind transition from `cur_sp` to `next_sp` targeting
+ * `next_pc` against stack bounds [stack_low, stack_high] and a sealed
+ * unwind registry:
+ *   1. Requires `reg` to be non-NULL and sealed.
+ *   2. Requires stack_low < stack_high and cur_sp, next_sp in [stack_low, stack_high].
+ *   3. Enforces 8-byte alignment on both cur_sp and next_sp.
+ *   4. Enforces strict monotonic progression (next_sp > cur_sp) to defeat
+ *      stack-pivot and infinite-loop attacks.
+ *   5. Verifies `next_pc` falls inside a sealed interval marked with
+ *      KIRA_FRAME_FLAG_EXECUTABLE (and not KIRA_FRAME_FLAG_NO_EXEC), blocking
+ *      SEH and unsealed JIT-table hijack targets.
+ */
+int kira_unwind_validate_step(uint64_t cur_sp,
+                              uint64_t next_sp,
+                              uint64_t stack_low,
+                              uint64_t stack_high,
+                              uint64_t next_pc,
+                              const kira_unwind_registry_t *reg);
 
 #ifdef __cplusplus
 }

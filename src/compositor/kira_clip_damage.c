@@ -455,3 +455,150 @@ int kira_clip_damage_selftest(void) {
 
     return 0;
 }
+
+/* =========================================================================
+ * Kira-SurfaceScaler Implementation
+ * ========================================================================= */
+
+kira_scale_policy_t kira_surface_classify_scale(uint32_t output_scale_120,
+                                                bool client_frac_aware,
+                                                bool legacy_gpu) {
+    if (output_scale_120 == 0u) {
+        output_scale_120 = KIRA_SCALE_DENOM_120;
+    }
+    if ((output_scale_120 % KIRA_SCALE_DENOM_120) == 0u) {
+        return KIRA_SCALE_INTEGER_2X_FAST;
+    }
+    if (client_frac_aware && !legacy_gpu) {
+        return KIRA_SCALE_NATIVE_FRAC_120;
+    }
+    return KIRA_SCALE_LEGACY_SHARP_UP;
+}
+
+uint32_t kira_surface_scale_dim_120(uint32_t logical_px,
+                                    uint32_t output_scale_120) {
+    if (logical_px == 0u) {
+        return 0u;
+    }
+    if (output_scale_120 == 0u) {
+        output_scale_120 = KIRA_SCALE_DENOM_120;
+    }
+    uint64_t scaled = ((uint64_t)logical_px * (uint64_t)output_scale_120 +
+                       (uint64_t)(KIRA_SCALE_DENOM_120 / 2U)) /
+                      (uint64_t)KIRA_SCALE_DENOM_120;
+    if (scaled == 0u) {
+        return 1u;
+    }
+    if (scaled > (uint64_t)UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)scaled;
+}
+
+bool kira_surface_validate_blit_bounds(uint32_t width,
+                                       uint32_t height,
+                                       uint32_t bpp,
+                                       size_t stride,
+                                       size_t buf_size,
+                                       int32_t rx,
+                                       int32_t ry,
+                                       int32_t rw,
+                                       int32_t rh) {
+    if (width == 0u || height == 0u || bpp == 0u) {
+        return false;
+    }
+    /* Reject zero or negative-cast/wrapping stride and buffer sizes. */
+    if (stride == 0u || stride > (size_t)PTRDIFF_MAX ||
+        buf_size == 0u || buf_size > (size_t)PTRDIFF_MAX) {
+        return false;
+    }
+
+    /* Overflow-safe row byte width: width * bpp <= stride. */
+    if ((size_t)width > SIZE_MAX / (size_t)bpp) {
+        return false;
+    }
+    size_t row_bytes = (size_t)width * (size_t)bpp;
+    if (stride < row_bytes) {
+        return false;
+    }
+
+    /* Overflow-safe total surface byte span: stride * height <= buf_size. */
+    if ((size_t)height > SIZE_MAX / stride) {
+        return false;
+    }
+    size_t total_bytes = stride * (size_t)height;
+    if (total_bytes > buf_size) {
+        return false;
+    }
+
+    /* Dirty rectangle must have non-negative origin, positive extent, and fit. */
+    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0) {
+        return false;
+    }
+    uint64_t rx_end = (uint64_t)rx + (uint64_t)rw;
+    uint64_t ry_end = (uint64_t)ry + (uint64_t)rh;
+    if (rx_end > (uint64_t)width || ry_end > (uint64_t)height) {
+        return false;
+    }
+
+    return true;
+}
+
+void kira_surface_gpu_budget_init(kira_gpu_budget_t *b) {
+    if (b == NULL) {
+        return;
+    }
+    *b = (kira_gpu_budget_t){0};
+    b->blur_enabled = true;
+    b->initialized = true;
+}
+
+bool kira_surface_gpu_budget_step(kira_gpu_budget_t *b,
+                                  uint32_t frame_us,
+                                  bool is_legacy_haswell,
+                                  bool fast_graphics_forced) {
+    if (b == NULL) {
+        return false;
+    }
+    if (!b->initialized) {
+        kira_surface_gpu_budget_init(b);
+    }
+
+    b->samples_us[b->cursor] = frame_us;
+    b->cursor = (b->cursor + 1u) % KIRA_GPU_BUDGET_WINDOW;
+    if (b->sample_count < KIRA_GPU_BUDGET_WINDOW) {
+        b->sample_count += 1u;
+    }
+
+    uint64_t sum = 0u;
+    for (uint32_t i = 0u; i < b->sample_count; ++i) {
+        sum += (uint64_t)b->samples_us[i];
+    }
+    b->rolling_avg_us = (uint32_t)(sum / (uint64_t)b->sample_count);
+
+    if (is_legacy_haswell || fast_graphics_forced) {
+        b->blur_enabled = false;
+        b->below_threshold_streak = 0u;
+        return false;
+    }
+
+    if (b->rolling_avg_us > KIRA_GPU_BLUR_DISABLE_US) {
+        b->blur_enabled = false;
+        b->below_threshold_streak = 0u;
+        return false;
+    }
+
+    if (!b->blur_enabled) {
+        if (b->rolling_avg_us <= KIRA_GPU_BLUR_REENABLE_US) {
+            b->below_threshold_streak += 1u;
+            if (b->below_threshold_streak >= KIRA_GPU_BLUR_HYSTERESIS_FRAMES) {
+                b->blur_enabled = true;
+                b->below_threshold_streak = 0u;
+            }
+        } else {
+            b->below_threshold_streak = 0u;
+        }
+    }
+
+    return b->blur_enabled;
+}

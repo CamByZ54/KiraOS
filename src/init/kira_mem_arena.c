@@ -1,6 +1,6 @@
 /*
- * KiraOS v2.7.0 — Zero-Fragmentation Bump Arena & Fixed-Size Slab Allocator
- * Implementation (C11, zero warnings under -Wall -Wextra -Werror).
+ * KiraOS — Zero-Fragmentation Bump Arena, Fixed-Size Slab Allocator, and
+ * Kira-MemArena-Sandbox Out-of-Band 32-bit VAD & SUD Gate Implementation.
  */
 
 #include "kira_mem_arena.h"
@@ -537,4 +537,290 @@ kira_arena_status_t kira_arena_slab_get_stats(const kira_arena_slab_t *slab,
     out_stats->canary_violations = slab->canary_violations;
     out_stats->owns_buffer = slab->owns_buffer;
     return KIRA_ARENA_OK;
+}
+
+/* =========================================================================
+ * Kira-MemArena-Sandbox: Out-of-Band 32-bit VAD Table & SUD Gate
+ * ========================================================================= */
+
+static inline bool kira_vad_is_pow2_u64(uint64_t v) {
+    return (v != 0U) && ((v & (v - 1U)) == 0U);
+}
+
+static inline bool kira_vad_is_page_aligned(uint64_t v) {
+    return (v & (KIRA_VAD_PAGE_SIZE - 1U)) == 0U;
+}
+
+static inline bool kira_vad_tag_valid(kira_vm_tag_t tag) {
+    return (tag >= KIRA_VM_TAG_CODE) && (tag <= KIRA_VM_TAG_DOS_LOW);
+}
+
+static inline bool kira_vad_align_up_u64(uint64_t value,
+                                         uint64_t align,
+                                         uint64_t *out) {
+    uint64_t mask = align - 1U;
+    if (value > UINT64_MAX - mask) {
+        return false;
+    }
+    *out = (value + mask) & ~mask;
+    return true;
+}
+
+static inline uint64_t kira_vad_align_down_u64(uint64_t value, uint64_t align) {
+    return value & ~(align - 1U);
+}
+
+static size_t kira_vad_lower_bound(const kira_arena_vad_table_t *table,
+                                   uint64_t base) {
+    size_t lo = 0U;
+    size_t hi = table->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2U;
+        if (table->entries[mid].base < base) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+static void kira_vad_insert_at(kira_arena_vad_table_t *table,
+                               size_t idx,
+                               uint64_t base,
+                               uint64_t size,
+                               kira_vm_tag_t tag) {
+    if (idx < table->count) {
+        memmove(&table->entries[idx + 1U],
+                &table->entries[idx],
+                (table->count - idx) * sizeof(table->entries[0]));
+    }
+    table->entries[idx].base = base;
+    table->entries[idx].size = size;
+    table->entries[idx].tag = tag;
+    table->count++;
+    table->total_reserved_bytes += size;
+}
+
+kira_arena_status_t kira_vad_init(kira_arena_vad_table_t *table) {
+    if (table == NULL) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    memset(table, 0, sizeof(*table));
+    table->aperture_min = KIRA_VAD_APERTURE_MIN;
+    table->aperture_max = KIRA_VAD_APERTURE_MAX;
+    table->initialized = true;
+    return KIRA_ARENA_OK;
+}
+
+kira_arena_status_t kira_vad_alloc(kira_arena_vad_table_t *table,
+                                   uint64_t size,
+                                   uint64_t align,
+                                   kira_vm_tag_t tag,
+                                   bool top_down,
+                                   uint64_t *out_base) {
+    if (table == NULL || !table->initialized || out_base == NULL) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (!kira_vad_tag_valid(tag) || size == 0U || !kira_vad_is_page_aligned(size)) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (!kira_vad_is_pow2_u64(align) || align < KIRA_VAD_PAGE_SIZE) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (table->count >= KIRA_VAD_MAX_ENTRIES) {
+        return KIRA_ARENA_ERR_TABLE_FULL;
+    }
+    if (size > table->aperture_max - table->aperture_min) {
+        return KIRA_ARENA_ERR_OOM;
+    }
+
+    uint64_t chosen_base = 0U;
+    size_t insert_idx = 0U;
+    bool found = false;
+
+    if (!top_down) {
+        /* Deterministic bottom-up scan across sorted free gaps. */
+        uint64_t gap_start = table->aperture_min;
+        for (size_t i = 0U; i <= table->count; i++) {
+            uint64_t gap_end = (i < table->count) ? table->entries[i].base
+                                                  : table->aperture_max;
+            uint64_t cand = 0U;
+            if (kira_vad_align_up_u64(gap_start, align, &cand) &&
+                cand <= gap_end &&
+                size <= gap_end - cand) {
+                chosen_base = cand;
+                insert_idx = i;
+                found = true;
+                break;
+            }
+            if (i < table->count) {
+                gap_start = table->entries[i].base + table->entries[i].size;
+            }
+        }
+    } else {
+        /* Deterministic MEM_TOP_DOWN scan from aperture ceiling downward. */
+        for (size_t k = table->count + 1U; k > 0U; k--) {
+            size_t gap_idx = k - 1U;
+            uint64_t gap_start = (gap_idx == 0U)
+                                     ? table->aperture_min
+                                     : (table->entries[gap_idx - 1U].base +
+                                        table->entries[gap_idx - 1U].size);
+            uint64_t gap_end = (gap_idx == table->count)
+                                   ? table->aperture_max
+                                   : table->entries[gap_idx].base;
+            if (gap_end >= gap_start && (gap_end - gap_start) >= size) {
+                uint64_t max_start = gap_end - size;
+                uint64_t cand = kira_vad_align_down_u64(max_start, align);
+                if (cand >= gap_start) {
+                    chosen_base = cand;
+                    insert_idx = gap_idx;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!found) {
+        return KIRA_ARENA_ERR_OOM;
+    }
+
+    kira_vad_insert_at(table, insert_idx, chosen_base, size, tag);
+    *out_base = chosen_base;
+    return KIRA_ARENA_OK;
+}
+
+kira_arena_status_t kira_vad_reserve_fixed(kira_arena_vad_table_t *table,
+                                           uint64_t base,
+                                           uint64_t size,
+                                           kira_vm_tag_t tag) {
+    if (table == NULL || !table->initialized) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (!kira_vad_tag_valid(tag) || size == 0U ||
+        !kira_vad_is_page_aligned(base) || !kira_vad_is_page_aligned(size)) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (base < table->aperture_min || base >= table->aperture_max ||
+        size > table->aperture_max - base) {
+        return KIRA_ARENA_ERR_OUT_OF_RANGE;
+    }
+
+    uint64_t end = base + size;
+    size_t idx = kira_vad_lower_bound(table, base);
+
+    if (idx > 0U) {
+        const kira_vad_entry_t *prev = &table->entries[idx - 1U];
+        if (prev->base + prev->size > base) {
+            return KIRA_ARENA_ERR_OVERLAP;
+        }
+    }
+    if (idx < table->count) {
+        const kira_vad_entry_t *next = &table->entries[idx];
+        if (end > next->base) {
+            return KIRA_ARENA_ERR_OVERLAP;
+        }
+    }
+    if (table->count >= KIRA_VAD_MAX_ENTRIES) {
+        return KIRA_ARENA_ERR_TABLE_FULL;
+    }
+
+    kira_vad_insert_at(table, idx, base, size, tag);
+    return KIRA_ARENA_OK;
+}
+
+kira_arena_status_t kira_vad_free(kira_arena_vad_table_t *table,
+                                  uint64_t base) {
+    if (table == NULL || !table->initialized) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    size_t idx = kira_vad_lower_bound(table, base);
+    if (idx >= table->count || table->entries[idx].base != base) {
+        return KIRA_ARENA_ERR_NOT_FOUND;
+    }
+
+    table->total_reserved_bytes -= table->entries[idx].size;
+    if (idx + 1U < table->count) {
+        memmove(&table->entries[idx],
+                &table->entries[idx + 1U],
+                (table->count - idx - 1U) * sizeof(table->entries[0]));
+    }
+    table->count--;
+    memset(&table->entries[table->count], 0, sizeof(table->entries[0]));
+    return KIRA_ARENA_OK;
+}
+
+const kira_vad_entry_t *kira_vad_lookup(const kira_arena_vad_table_t *table,
+                                        uint64_t addr) {
+    if (table == NULL || !table->initialized || table->count == 0U) {
+        return NULL;
+    }
+    if (addr < table->aperture_min || addr >= table->aperture_max) {
+        return NULL;
+    }
+
+    size_t lo = 0U;
+    size_t hi = table->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2U;
+        if (table->entries[mid].base <= addr) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0U) {
+        return NULL;
+    }
+    const kira_vad_entry_t *entry = &table->entries[lo - 1U];
+    if ((addr - entry->base) < entry->size) {
+        return entry;
+    }
+    return NULL;
+}
+
+kira_arena_status_t kira_sud_gate_init(kira_sud_gate_t *gate,
+                                       uint64_t disp_start,
+                                       uint64_t disp_end,
+                                       uint8_t initial_selector) {
+    if (gate == NULL) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (disp_start <= KIRA_SUD_HOST_FLOOR || disp_end <= disp_start) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    if (initial_selector != KIRA_SUD_SELECTOR_ALLOW &&
+        initial_selector != KIRA_SUD_SELECTOR_BLOCK) {
+        return KIRA_ARENA_ERR_INVALID_ARG;
+    }
+    gate->disp_start = disp_start;
+    gate->disp_end = disp_end;
+    gate->selector = initial_selector;
+    return KIRA_ARENA_OK;
+}
+
+bool kira_sud_gate_is_valid(const kira_sud_gate_t *gate) {
+    if (gate == NULL) {
+        return false;
+    }
+    if (gate->disp_start <= KIRA_SUD_HOST_FLOOR ||
+        gate->disp_end <= gate->disp_start) {
+        return false;
+    }
+    if (gate->selector != KIRA_SUD_SELECTOR_ALLOW &&
+        gate->selector != KIRA_SUD_SELECTOR_BLOCK) {
+        return false;
+    }
+    return true;
+}
+
+bool kira_sud_should_intercept(const kira_sud_gate_t *gate, uint64_t pc) {
+    if (!kira_sud_gate_is_valid(gate)) {
+        return true;
+    }
+    if (pc >= gate->disp_start && pc < gate->disp_end) {
+        return false;
+    }
+    return (gate->selector == KIRA_SUD_SELECTOR_BLOCK);
 }

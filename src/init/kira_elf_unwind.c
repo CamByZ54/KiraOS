@@ -921,3 +921,155 @@ const char *kira_unwind_reg_name(uint32_t dwarf_reg)
     }
     return "unknown";
 }
+
+/* -------------------------------------------------------------------------
+ * Kira-UnwindBridge: Cross-ABI Unwind Registry & Step Validator
+ * ------------------------------------------------------------------------- */
+
+#include <stdatomic.h>
+
+int kira_unwind_reg_init(kira_unwind_registry_t *reg)
+{
+    if (reg == NULL) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+
+    memset(reg, 0, sizeof(*reg));
+    return KIRA_UNWIND_OK;
+}
+
+int kira_unwind_reg_add(kira_unwind_registry_t *reg,
+                        const kira_frame_rule_t *rule)
+{
+    if (reg == NULL || rule == NULL) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+    if (reg->sealed) {
+        return KIRA_UNWIND_ERR_SEALED;
+    }
+    if (rule->pc_end <= rule->pc_start) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+    if (rule->abi > (uint16_t)KIRA_ABI_SIGNAL) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+    if (reg->count >= KIRA_UNWIND_REG_CAPACITY) {
+        return KIRA_UNWIND_ERR_CAPACITY;
+    }
+
+    /* Binary search for the first existing rule with pc_start >= rule->pc_start */
+    size_t lo = 0U;
+    size_t hi = reg->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2U;
+        if (reg->rules[mid].pc_start < rule->pc_start) {
+            lo = mid + 1U;
+        } else {
+            hi = mid;
+        }
+    }
+
+    /* Check overlap with predecessor [prev.pc_start, prev.pc_end) */
+    if (lo > 0U && reg->rules[lo - 1U].pc_end > rule->pc_start) {
+        return KIRA_UNWIND_ERR_OVERLAP;
+    }
+
+    /* Check overlap with successor [next.pc_start, next.pc_end) */
+    if (lo < reg->count && rule->pc_end > reg->rules[lo].pc_start) {
+        return KIRA_UNWIND_ERR_OVERLAP;
+    }
+
+    /* Shift trailing rules right to preserve sorted order */
+    size_t tail = reg->count - lo;
+    if (tail > 0U) {
+        memmove(&reg->rules[lo + 1U], &reg->rules[lo],
+                tail * sizeof(reg->rules[0]));
+    }
+
+    reg->rules[lo] = *rule;
+    reg->count += 1U;
+    return KIRA_UNWIND_OK;
+}
+
+int kira_unwind_reg_seal(kira_unwind_registry_t *reg)
+{
+    if (reg == NULL) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+
+    atomic_thread_fence(memory_order_release);
+    reg->sealed = true;
+    atomic_signal_fence(memory_order_release);
+    return KIRA_UNWIND_OK;
+}
+
+const kira_frame_rule_t *kira_unwind_reg_lookup(
+    const kira_unwind_registry_t *reg, uint64_t pc)
+{
+    if (reg == NULL || !reg->sealed) {
+        return NULL;
+    }
+
+    atomic_signal_fence(memory_order_acquire);
+    atomic_thread_fence(memory_order_acquire);
+
+    size_t count = reg->count;
+    if (count == 0U || count > KIRA_UNWIND_REG_CAPACITY) {
+        return NULL;
+    }
+
+    size_t lo = 0U;
+    size_t hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2U;
+        const kira_frame_rule_t *cur = &reg->rules[mid];
+        if (pc < cur->pc_start) {
+            hi = mid;
+        } else if (pc >= cur->pc_end) {
+            lo = mid + 1U;
+        } else {
+            return cur;
+        }
+    }
+
+    return NULL;
+}
+
+int kira_unwind_validate_step(uint64_t cur_sp,
+                              uint64_t next_sp,
+                              uint64_t stack_low,
+                              uint64_t stack_high,
+                              uint64_t next_pc,
+                              const kira_unwind_registry_t *reg)
+{
+    if (reg == NULL) {
+        return KIRA_UNWIND_ERR_ARGS;
+    }
+    if (!reg->sealed) {
+        return KIRA_UNWIND_ERR_UNSEALED;
+    }
+    if (stack_low >= stack_high) {
+        return KIRA_UNWIND_ERR_STACK_BOUNDS;
+    }
+    if (cur_sp < stack_low || cur_sp > stack_high ||
+        next_sp < stack_low || next_sp > stack_high) {
+        return KIRA_UNWIND_ERR_STACK_BOUNDS;
+    }
+    if ((cur_sp & 7U) != 0U || (next_sp & 7U) != 0U) {
+        return KIRA_UNWIND_ERR_ALIGNMENT;
+    }
+    if (next_sp <= cur_sp) {
+        return KIRA_UNWIND_ERR_STACK_PIVOT;
+    }
+
+    const kira_frame_rule_t *rule = kira_unwind_reg_lookup(reg, next_pc);
+    if (rule == NULL) {
+        return KIRA_UNWIND_ERR_PC_INVALID;
+    }
+    if ((rule->flags & KIRA_FRAME_FLAG_EXECUTABLE) == 0U ||
+        (rule->flags & KIRA_FRAME_FLAG_NO_EXEC) != 0U) {
+        return KIRA_UNWIND_ERR_PC_INVALID;
+    }
+
+    return KIRA_UNWIND_OK;
+}

@@ -842,3 +842,81 @@ int kira_net_iso_selftest(void) {
 
     return 0;
 }
+
+static bool netguard_is_zero_sha256(const uint8_t digest[32]) {
+    uint8_t acc = 0U;
+    for (size_t i = 0U; i < 32U; ++i) {
+        acc |= digest[i];
+    }
+    return (acc == 0U);
+}
+
+static bool netguard_is_known_doh_resolver(uint32_t ipv4_host) {
+    return (ipv4_host == 0x01010101U || /* 1.1.1.1 */
+            ipv4_host == 0x01000001U || /* 1.0.0.1 */
+            ipv4_host == 0x08080808U || /* 8.8.8.8 */
+            ipv4_host == 0x08080404U || /* 8.8.4.4 */
+            ipv4_host == 0x09090909U);  /* 9.9.9.9 */
+}
+
+static bool netguard_loopback_port_pinned(const kira_netguard_token_t *tok, uint16_t dst_port) {
+    if (dst_port == 0U) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < tok->allowed_loopback_count; ++i) {
+        if (tok->allowed_loopback_ports[i] == dst_port) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t kira_netguard_classify_ipv4(uint32_t ipv4_host_order) {
+    if ((ipv4_host_order & 0xFF000000U) == 0x7F000000U) {
+        return KIRA_NET_ZONE_LOOPBACK_EXPLICIT;
+    }
+    if ((ipv4_host_order & 0xFF000000U) == 0x0A000000U ||
+        (ipv4_host_order & 0xFFF00000U) == 0xAC100000U ||
+        (ipv4_host_order & 0xFFFF0000U) == 0xC0A80000U ||
+        (ipv4_host_order & 0xFFFF0000U) == 0xA9FE0000U ||
+        (ipv4_host_order & 0xFF000000U) == 0x00000000U) {
+        return KIRA_NET_ZONE_LAN;
+    }
+    return KIRA_NET_ZONE_WAN;
+}
+
+int kira_netguard_check_flow(const kira_netguard_token_t *tok,
+                             uint32_t dst_ipv4_host,
+                             uint16_t dst_port,
+                             uint8_t proto) {
+    if (tok == NULL ||
+        tok->app_cap_id == 0U ||
+        netguard_is_zero_sha256(tok->binary_sha256) ||
+        tok->allowed_loopback_count > KIRA_NETGUARD_MAX_LOOPBACK_PORTS) {
+        return -EPERM;
+    }
+
+    const uint32_t zone = kira_netguard_classify_ipv4(dst_ipv4_host);
+    if ((tok->zone_mask & zone) == 0U) {
+        return -EPERM;
+    }
+
+    if (zone == KIRA_NET_ZONE_LOOPBACK_EXPLICIT) {
+        if (!netguard_loopback_port_pinned(tok, dst_port)) {
+            return -EPERM;
+        }
+    }
+
+    if (proto == KIRA_NET_PROTO_UDP && dst_port == 443U &&
+        (tok->cap_flags & KIRA_NET_CAP_QUIC) == 0U) {
+        return -EPERM;
+    }
+
+    if ((dst_port == 443U || dst_port == 853U) &&
+        netguard_is_known_doh_resolver(dst_ipv4_host) &&
+        (tok->cap_flags & KIRA_NET_CAP_DIRECT_DOH) == 0U) {
+        return -EPERM;
+    }
+
+    return 0;
+}

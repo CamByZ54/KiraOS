@@ -10,6 +10,7 @@
  *   - JSON policy/state formatter and built-in self-test
  *   - Q8 iwd Privacy Config Validator & Renderer
  *   - N45 HorizonDNS Policy Validator & JSON Renderer
+ *   - Kira-NetGuard 3-zone capability flow-admission engine
  */
 
 #ifndef KIRA_NET_ISO_H
@@ -138,6 +139,55 @@ int kira_net_iso_render_horizon_json(const kira_net_iso_horizon_policy_t *pol, c
  * Returns 0 on pass, -1 on failure.
  */
 int kira_net_iso_selftest(void);
+
+/* Kira-NetGuard 3-zone capability flow-admission flags */
+#define KIRA_NET_ZONE_WAN                (1U << 0)
+#define KIRA_NET_ZONE_LAN                (1U << 1)
+#define KIRA_NET_ZONE_LOOPBACK_EXPLICIT  (1U << 2)
+
+#define KIRA_NET_CAP_DIRECT_DOH          (1U << 0)
+#define KIRA_NET_CAP_QUIC                (1U << 1)
+
+#define KIRA_NET_PROTO_TCP               6U
+#define KIRA_NET_PROTO_UDP               17U
+
+#define KIRA_NETGUARD_MAX_LOOPBACK_PORTS 4U
+
+typedef struct {
+    uint64_t app_cap_id;
+    uint8_t  binary_sha256[32];
+    uint32_t zone_mask;
+    uint32_t cap_flags;
+    uint16_t allowed_loopback_ports[KIRA_NETGUARD_MAX_LOOPBACK_PORTS];
+    uint8_t  allowed_loopback_count;
+} kira_netguard_token_t;
+
+/*
+ * Classifies a host-byte-order IPv4 address into one of three security zones:
+ *   - KIRA_NET_ZONE_LOOPBACK_EXPLICIT: 127.0.0.0/8
+ *   - KIRA_NET_ZONE_LAN:               10.0.0.0/8, 172.16.0.0/12,
+ *                                      192.168.0.0/16, 169.254.0.0/16, 0.0.0.0/8
+ *   - KIRA_NET_ZONE_WAN:               all other (public) IPv4 addresses
+ */
+uint32_t kira_netguard_classify_ipv4(uint32_t ipv4_host_order);
+
+/*
+ * Synchronous fail-closed flow admission check for Kira-NetGuard.
+ * Returns 0 if the flow is permitted, or -EPERM if denied:
+ *   - Rejects NULL token, zero app_cap_id, all-zero binary_sha256, or
+ *     allowed_loopback_count > KIRA_NETGUARD_MAX_LOOPBACK_PORTS.
+ *   - Denies loopback unless KIRA_NET_ZONE_LOOPBACK_EXPLICIT is granted and
+ *     dst_port matches a non-zero pinned entry in allowed_loopback_ports.
+ *   - Denies LAN/link-local/unspecified ranges unless KIRA_NET_ZONE_LAN is set.
+ *   - Denies public WAN unless KIRA_NET_ZONE_WAN is set.
+ *   - Denies direct UDP/443 (QUIC) unless KIRA_NET_CAP_QUIC is granted.
+ *   - Denies known DoH/DoT resolvers (1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4,
+ *     9.9.9.9) on ports 443 and 853 unless KIRA_NET_CAP_DIRECT_DOH is granted.
+ */
+int kira_netguard_check_flow(const kira_netguard_token_t *tok,
+                             uint32_t dst_ipv4_host,
+                             uint16_t dst_port,
+                             uint8_t proto);
 
 #ifdef __cplusplus
 }
