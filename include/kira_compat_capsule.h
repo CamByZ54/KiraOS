@@ -168,4 +168,19 @@ int kira_actmap_verify_and_seal_memfd(const kira_actmap_t *map,
  */
 int kira_actmap_selftest(void);
 
+
+/* N232 Kira-DOS-INT21-FAT-CompatABI (Wave 49 In-Place) */
+typedef struct {
+    uint16_t dos_ext_err;
+    uint8_t err_class;
+    uint8_t action;
+    uint8_t locus;
+    uint8_t pad[3];
+} kira_w49_dos_err_t;
+
+int kira_w49_dos_canonicalize_path(const char *raw_path, size_t raw_len,
+                                   char *out_rel, size_t out_cap);
+kira_w49_dos_err_t kira_w49_dos_errno_classify(int unix_errno);
+int kira_w49_n232_selftest(void);
+
 #endif /* KIRA_COMPAT_CAPSULE_H */

@@ -749,3 +749,136 @@ int kira_actmap_selftest(void)
 
     return 0;
 }
+
+/* ---- N232: Kira-DOS-INT21-FAT-CompatABI (Wave 49 In-Place, 0 B .bss) ---- */
+static char kira_w49_ascii_up(char ch) {
+    return (ch >= 'a' && ch <= 'z') ? (char)(ch - ('a' - 'A')) : ch;
+}
+
+static int kira_w49_is_reserved_dos_comp(const char *comp, size_t len, int *err_out) {
+    char stem[8] = {0};
+    size_t slen = 0U;
+    size_t i = 0U;
+    for (i = 0U; i < len; ++i) {
+        uint8_t b = (uint8_t)comp[i];
+        if (b == 0xC2U && (i + 1U) < len) {
+            uint8_t b2 = (uint8_t)comp[i + 1U];
+            if (b2 == 0xB9U || b2 == 0xB2U || b2 == 0xB3U) {
+                *err_out = -EILSEQ;
+                return 1;
+            }
+        }
+        if (b < 0x20U) {
+            *err_out = -EILSEQ;
+            return 1;
+        }
+    }
+    while (len > 0U && (comp[len - 1U] == '.' || comp[len - 1U] == ' ')) {
+        len--;
+    }
+    if (len == 0U) {
+        *err_out = -EACCES;
+        return 1;
+    }
+    while (slen < len && comp[slen] != '.' && slen < sizeof(stem) - 1U) {
+        stem[slen] = kira_w49_ascii_up(comp[slen]);
+        slen++;
+    }
+    while (slen > 0U && stem[slen - 1U] == ' ') {
+        slen--;
+    }
+    stem[slen] = '\0';
+    if ((slen == 3U && (memcmp(stem, "CON", 3U) == 0 || memcmp(stem, "PRN", 3U) == 0 ||
+                        memcmp(stem, "AUX", 3U) == 0 || memcmp(stem, "NUL", 3U) == 0)) ||
+        (slen == 4U && (memcmp(stem, "COM", 3U) == 0 || memcmp(stem, "LPT", 3U) == 0) &&
+         stem[3] >= '1' && stem[3] <= '9')) {
+        *err_out = -EACCES;
+        return 1;
+    }
+    return 0;
+}
+
+int kira_w49_dos_canonicalize_path(const char *raw_path, size_t raw_len,
+                                   char *out_rel, size_t out_cap) {
+    size_t i = 0U;
+    size_t w = 0U;
+    if (raw_path == NULL || out_rel == NULL || raw_len == 0U || out_cap < 2U) {
+        return -EINVAL;
+    }
+    for (i = 0U; i < raw_len; ++i) {
+        if (raw_path[i] == '\0') {
+            return -EILSEQ;
+        }
+    }
+    i = 0U;
+    while (i < raw_len) {
+        size_t start;
+        size_t clen;
+        int cerr = 0;
+        while (i < raw_len && (raw_path[i] == '/' || raw_path[i] == '\\')) {
+            i++;
+        }
+        if (i >= raw_len) {
+            break;
+        }
+        start = i;
+        while (i < raw_len && raw_path[i] != '/' && raw_path[i] != '\\') {
+            i++;
+        }
+        clen = i - start;
+        if (clen == 1U && raw_path[start] == '.') {
+            continue;
+        }
+        if (clen == 2U && raw_path[start] == '.' && raw_path[start + 1U] == '.') {
+            return -EACCES;
+        }
+        if (kira_w49_is_reserved_dos_comp(&raw_path[start], clen, &cerr)) {
+            return cerr;
+        }
+        if (w > 0U) {
+            if (w + 1U >= out_cap) {
+                return -ENAMETOOLONG;
+            }
+            out_rel[w++] = '/';
+        }
+        if (w + clen >= out_cap) {
+            return -ENAMETOOLONG;
+        }
+        memcpy(&out_rel[w], &raw_path[start], clen);
+        w += clen;
+    }
+    if (w == 0U) {
+        return -EINVAL;
+    }
+    out_rel[w] = '\0';
+    return 0;
+}
+
+kira_w49_dos_err_t kira_w49_dos_errno_classify(int unix_errno) {
+    kira_w49_dos_err_t d = {31U, 10U, 4U, 1U, {0, 0, 0}};
+    int e = (unix_errno < 0) ? -unix_errno : unix_errno;
+    if (e == ENOENT) { d.dos_ext_err = 2U; d.err_class = 8U; d.action = 3U; d.locus = 2U; }
+    else if (e == EACCES || e == EPERM || e == EILSEQ) { d.dos_ext_err = 5U; d.err_class = 3U; d.action = 4U; d.locus = 2U; }
+    else if (e == EEXIST) { d.dos_ext_err = 80U; d.err_class = 12U; d.action = 3U; d.locus = 2U; }
+    else if (e == ENAMETOOLONG || e == EINVAL) { d.dos_ext_err = 123U; d.err_class = 7U; d.action = 4U; d.locus = 1U; }
+    return d;
+}
+
+int kira_w49_n232_selftest(void) {
+    char buf[128] = {0};
+    if (kira_w49_dos_canonicalize_path("PROGRA~1\\app\\data.bin", 21U, buf, sizeof(buf)) != 0 ||
+        strcmp(buf, "PROGRA~1/app/data.bin") != 0) {
+        return -1;
+    }
+    if (kira_w49_dos_canonicalize_path("COM\xC2\xB9.txt", 9U, buf, sizeof(buf)) != -EILSEQ ||
+        kira_w49_dos_canonicalize_path("LPT2 .log", 9U, buf, sizeof(buf)) != -EACCES ||
+        kira_w49_dos_canonicalize_path("CON...", 6U, buf, sizeof(buf)) != -EACCES ||
+        kira_w49_dos_canonicalize_path("PROGRA~1\\..\\..\\etc\\passwd", 25U, buf, sizeof(buf)) != -EACCES) {
+        return -2;
+    }
+    if (kira_w49_dos_errno_classify(-EACCES).dos_ext_err != 5U ||
+        kira_w49_dos_errno_classify(-ENOENT).dos_ext_err != 2U) {
+        return -3;
+    }
+    return 0;
+}
