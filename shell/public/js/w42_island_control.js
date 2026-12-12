@@ -1,6 +1,8 @@
 /**
- * KiraOS v0.1.0-alpha — Wave 42 Aluminium-OS Dynamic Island & Control Center
- * Zero-dependency browser module with safe self-initialization and DOM fallbacks.
+ * KiraOS v0.1.0-alpha — Aluminium-OS Dynamic Island & Control Center
+ * Zero-dependency browser module with live /api/status telemetry,
+ * graceful offline fallback, interactive brightness/volume/Game Mode/KiraNet
+ * controls, and keyboard Escape dismissal.
  */
 (function initW42IslandControlModule() {
   'use strict';
@@ -9,6 +11,8 @@
   const ISLAND_ID = 'w42-dynamic-island';
   const CC_TRIGGER_ID = 'w42-cc-trigger';
   const CC_PANEL_ID = 'w42-control-center';
+  const STATUS_POLL_MS = 10000;
+  const STATUS_TIMEOUT_MS = 2500;
 
   const PERF_MODES = [
     { id: 'eco-2g', label: 'Eco 2G', blur: '8px', saturate: '120%' },
@@ -17,10 +21,10 @@
   ];
 
   const CONNECTIVITY_ITEMS = [
-    { id: 'wifi', label: 'Wi-Fi', onText: 'KiraNet 6E', offText: 'Off', active: true, icon: 'wifi' },
-    { id: 'bluetooth', label: 'Bluetooth', onText: 'On', offText: 'Off', active: true, icon: 'bluetooth' },
-    { id: 'ambientdrop', label: 'AirDrop / AmbientDrop', onText: 'Receiving', offText: 'Off', active: true, icon: 'airdrop' },
-    { id: 'focus', label: 'Focus Mode', onText: 'Active', offText: 'Off', active: false, icon: 'focus' },
+    { id: 'wifi', label: 'KiraNet', onText: 'Connected · 6E', offText: 'Off', active: true, icon: 'wifi' },
+    { id: 'bluetooth', label: 'Bluetooth', onText: 'Ready', offText: 'Off', active: true, icon: 'bluetooth' },
+    { id: 'gamemode', label: 'Game Mode', onText: 'Proton + FSR', offText: 'Balanced', active: false, icon: 'gamemode' },
+    { id: 'focus', label: 'Focus Mode', onText: 'Do Not Disturb', offText: 'Off', active: false, icon: 'focus' },
   ];
 
   function getIconSvg(name) {
@@ -29,8 +33,8 @@
         return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>';
       case 'bluetooth':
         return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>';
-      case 'airdrop':
-        return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>';
+      case 'gamemode':
+        return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6.5" width="19" height="11" rx="4.5"/><path d="M6.5 12h4M8.5 10v4"/><circle cx="15.5" cy="11" r="0.8" fill="currentColor"/><circle cx="18" cy="13" r="0.8" fill="currentColor"/></svg>';
       case 'focus':
         return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
       case 'brightness':
@@ -40,6 +44,94 @@
       case 'cc':
       default:
         return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="6" rx="3"/><circle cx="16" cy="8" r="1.5" fill="currentColor"/><rect x="3" y="13" width="18" height="6" rx="3"/><circle cx="8" cy="16" r="1.5" fill="currentColor"/></svg>';
+    }
+  }
+
+  function normalizeStatusPayload(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return {
+        live: false,
+        host: 'kira-host',
+        cpus: null,
+        ramGib: null,
+        kernel: null,
+        vulkanIcds: null,
+        version: 'v0.1.0-alpha',
+      };
+    }
+
+    const sys = raw.system && typeof raw.system === 'object' ? raw.system : raw;
+    const host = String(raw.host || raw.hostname || sys.host || sys.hostname || 'kira-host').trim() || 'kira-host';
+
+    const rawCpus = raw.cpus ?? raw.cpu_count ?? sys.cpus ?? sys.cpu_count;
+    const cpus = Number.isFinite(Number(rawCpus)) && Number(rawCpus) > 0 ? Math.round(Number(rawCpus)) : null;
+
+    const rawRam = raw.ram_gib ?? raw.memory_gib ?? sys.ram_gib ?? sys.memory_gib;
+    const ramGib = Number.isFinite(Number(rawRam)) && Number(rawRam) > 0 ? Number(Number(rawRam).toFixed(1)) : null;
+
+    const kernelRaw = raw.kernel ?? sys.kernel ?? null;
+    const kernel = kernelRaw ? String(kernelRaw).trim() : null;
+
+    let vulkanIcds = null;
+    if (Array.isArray(raw.vulkan_icds)) {
+      vulkanIcds = raw.vulkan_icds.length;
+    } else if (Number.isFinite(Number(raw.vulkan_icd_count))) {
+      vulkanIcds = Math.max(0, Math.round(Number(raw.vulkan_icd_count)));
+    }
+
+    const version = String(raw.version || raw.os_version || 'v0.1.0-alpha').trim() || 'v0.1.0-alpha';
+
+    return {
+      live: true,
+      host,
+      cpus,
+      ramGib,
+      kernel,
+      vulkanIcds,
+      version,
+    };
+  }
+
+  function formatStatusSummary(status) {
+    if (!status || !status.live) {
+      return 'KiraOS · Local Shell · Offline Fallback';
+    }
+    const parts = [status.host];
+    if (status.cpus != null) parts.push(`${status.cpus} vCPU`);
+    if (status.ramGib != null) parts.push(`${status.ramGib} GiB`);
+    if (status.vulkanIcds != null) parts.push(`${status.vulkanIcds} Vulkan ICD${status.vulkanIcds === 1 ? '' : 's'}`);
+    if (status.kernel) parts.push(status.kernel);
+    return parts.join(' · ');
+  }
+
+  async function fetchLiveStatus() {
+    if (typeof fetch !== 'function') {
+      return normalizeStatusPayload(null);
+    }
+
+    let timer = null;
+    let controller = null;
+    try {
+      if (typeof AbortController === 'function') {
+        controller = new AbortController();
+        timer = window.setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+      }
+      const response = await fetch('/api/status', {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (!response || !response.ok) {
+        return normalizeStatusPayload(null);
+      }
+      const data = await response.json().catch(() => null);
+      return normalizeStatusPayload(data);
+    } catch {
+      return normalizeStatusPayload(null);
+    } finally {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
     }
   }
 
@@ -56,10 +148,11 @@
         --w42-audio-volume: 72%;
         --w42-island-bg: rgba(10, 12, 18, 0.88);
         --w42-island-border: rgba(255, 255, 255, 0.14);
-        --w42-cc-bg: rgba(18, 22, 32, 0.72);
+        --w42-cc-bg: rgba(18, 22, 32, 0.76);
         --w42-cc-border: rgba(255, 255, 255, 0.16);
         --w42-accent: #38bdf8;
         --w42-emerald: #10b981;
+        --w42-amber: #f59e0b;
       }
 
       /* Dynamic Island */
@@ -68,7 +161,7 @@
         display: inline-flex;
         flex-direction: column;
         align-items: stretch;
-        min-width: 244px;
+        min-width: 236px;
         max-width: min(440px, calc(100vw - 32px));
         padding: 4px 12px;
         border-radius: 999px;
@@ -118,7 +211,7 @@
       .w42-dynamic-island.is-expanded {
         border-radius: 20px;
         padding: 10px 14px 12px;
-        min-width: 340px;
+        min-width: 344px;
         background: rgba(10, 12, 18, 0.94);
         box-shadow: 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
       }
@@ -150,6 +243,12 @@
         flex-shrink: 0;
       }
 
+      .w42-dynamic-island.is-offline .w42-island-dot {
+        background: var(--w42-amber);
+        box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.6);
+        animation: none;
+      }
+
       @keyframes w42PulseEmerald {
         0% {
           box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.72);
@@ -179,6 +278,12 @@
         white-space: nowrap;
       }
 
+      .w42-dynamic-island.is-offline .w42-island-telemetry {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.32);
+        color: #fde68a;
+      }
+
       .w42-island-details {
         display: none;
         margin-top: 9px;
@@ -197,6 +302,9 @@
         font-weight: 500;
         color: #cbd5e1;
         letter-spacing: 0.01em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .w42-island-micro {
@@ -306,7 +414,7 @@
         position: fixed;
         top: 40px;
         right: 12px;
-        width: min(332px, calc(100vw - 24px));
+        width: min(336px, calc(100vw - 24px));
         padding: 14px;
         border-radius: 20px;
         background: var(--w42-cc-bg);
@@ -389,6 +497,11 @@
         color: #ffffff;
       }
 
+      .w42-cc-toggle[data-w42-toggle="gamemode"].is-active {
+        background: rgba(168, 85, 247, 0.22);
+        border-color: rgba(192, 132, 252, 0.5);
+      }
+
       .w42-cc-toggle-icon {
         display: inline-flex;
         align-items: center;
@@ -404,6 +517,11 @@
 
       .w42-cc-toggle.is-active .w42-cc-toggle-icon {
         background: #0ea5e9;
+        color: #ffffff;
+      }
+
+      .w42-cc-toggle[data-w42-toggle="gamemode"].is-active .w42-cc-toggle-icon {
+        background: #9333ea;
         color: #ffffff;
       }
 
@@ -426,6 +544,9 @@
         font-size: 10px;
         color: #94a3b8;
         margin-top: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .w42-cc-toggle.is-active .w42-cc-toggle-state {
@@ -461,6 +582,52 @@
         background: rgba(56, 189, 248, 0.14);
         padding: 1px 6px;
         border-radius: 999px;
+      }
+
+      .w42-cc-status-pill {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+      }
+
+      .w42-cc-status-pill.is-offline {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fde68a;
+      }
+
+      .w42-cc-telemetry-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        font-size: 10.5px;
+      }
+
+      .w42-cc-telemetry-cell {
+        display: flex;
+        flex-direction: column;
+        padding: 5px 7px;
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .w42-cc-telemetry-k {
+        font-size: 9.5px;
+        color: #94a3b8;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .w42-cc-telemetry-v {
+        font-size: 11px;
+        font-weight: 600;
+        color: #f8fafc;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .w42-perf-group {
@@ -599,18 +766,18 @@
     island.setAttribute('role', 'button');
     island.setAttribute('tabindex', '0');
     island.setAttribute('aria-expanded', 'false');
-    island.setAttribute('aria-label', 'KiraOS Aluminium Dynamic Island');
+    island.setAttribute('aria-label', 'KiraOS Dynamic Island');
 
     island.innerHTML = `
       <div class="w42-island-row">
         <span class="w42-island-brand">
           <span class="w42-island-dot" aria-hidden="true"></span>
-          <span>KiraOS Aluminium</span>
+          <span>KiraOS</span>
         </span>
         <span class="w42-island-telemetry" id="w42-island-telemetry">60 FPS · 4.1ms</span>
       </div>
       <div class="w42-island-details" id="w42-island-details">
-        <div class="w42-island-stack">N172 AluminiumShell · N155 FolioPin · N157 SignpostRing</div>
+        <div class="w42-island-stack" id="w42-island-stack">KiraOS · Connecting to /api/status…</div>
         <div class="w42-island-micro">
           <span class="w42-island-micro-left">
             <span class="w42-eq-bars" id="w42-eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>
@@ -625,6 +792,34 @@
 
     let expanded = false;
     let playing = true;
+    let latestStatus = normalizeStatusPayload(null);
+    let lastFpsText = '60 FPS · 4.1ms';
+
+    const telemetryEl = island.querySelector('#w42-island-telemetry');
+    const stackEl = island.querySelector('#w42-island-stack');
+
+    function renderTelemetryBadge() {
+      if (!telemetryEl) return;
+      if (latestStatus.live && latestStatus.cpus != null && latestStatus.ramGib != null) {
+        telemetryEl.textContent = `${latestStatus.cpus}c · ${latestStatus.ramGib}G · ${lastFpsText.split(' · ')[0]}`;
+      } else if (!latestStatus.live) {
+        telemetryEl.textContent = `${lastFpsText} · Offline`;
+      } else {
+        telemetryEl.textContent = lastFpsText;
+      }
+    }
+
+    function applyStatus(status) {
+      latestStatus = status || normalizeStatusPayload(null);
+      island.classList.toggle('is-offline', !latestStatus.live);
+      island.dataset.telemetryLive = String(Boolean(latestStatus.live));
+      if (stackEl) {
+        const text = formatStatusSummary(latestStatus);
+        stackEl.textContent = text;
+        stackEl.title = text;
+      }
+      renderTelemetryBadge();
+    }
 
     function setExpanded(next) {
       expanded = Boolean(next);
@@ -671,7 +866,6 @@
     }
 
     // Lightweight live FPS & signpost latency sampler (updates every ~1s).
-    const telemetryEl = island.querySelector('#w42-island-telemetry');
     if (telemetryEl && typeof window.requestAnimationFrame === 'function') {
       let frames = 0;
       let lastTick = performance.now();
@@ -685,7 +879,6 @@
         lastFrameTime = now;
 
         if (delta > 0 && delta < 250) {
-          // Estimate compositor signpost budget share (~25% of frame interval, bounded cleanly).
           const estSignpost = Math.max(1.2, Math.min(16.6, delta * 0.25));
           smoothMs = smoothMs * 0.85 + estSignpost * 0.15;
         }
@@ -693,7 +886,8 @@
         const elapsed = now - lastTick;
         if (elapsed >= 1000) {
           const fps = Math.max(1, Math.min(240, Math.round((frames * 1000) / elapsed)));
-          telemetryEl.textContent = `${fps} FPS · ${smoothMs.toFixed(1)}ms`;
+          lastFpsText = `${fps} FPS · ${smoothMs.toFixed(1)}ms`;
+          renderTelemetryBadge();
           frames = 0;
           lastTick = now;
         }
@@ -708,6 +902,7 @@
       element: island,
       setExpanded,
       isExpanded: () => expanded,
+      applyStatus,
     };
   }
 
@@ -731,7 +926,7 @@
     panel.id = CC_PANEL_ID;
     panel.className = 'w42-control-center';
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', 'KiraOS Aluminium Control Center');
+    panel.setAttribute('aria-label', 'KiraOS Control Center');
     panel.setAttribute('aria-hidden', 'true');
 
     const toggleButtonsHtml = CONNECTIVITY_ITEMS.map(
@@ -768,20 +963,20 @@
 
     panel.innerHTML = `
       <div class="w42-cc-header">
-        <span class="w42-cc-title">Control Center</span>
-        <span class="w42-cc-shortcut">Alt+C</span>
+        <span class="w42-cc-title">KiraOS Control Center</span>
+        <span class="w42-cc-shortcut">Alt+C · Esc</span>
       </div>
 
-      <div class="w42-cc-grid" role="group" aria-label="Connectivity Controls">
+      <div class="w42-cc-grid" role="group" aria-label="Quick Toggles">
         ${toggleButtonsHtml}
       </div>
 
       <div class="w42-cc-card">
         <div class="w42-cc-section-head">
-          <span>Aluminium-OS Performance</span>
+          <span>Glass &amp; Compositor Profile</span>
           <span class="w42-cc-blur-pill" id="w42-blur-readout">Blur 20px</span>
         </div>
-        <div class="w42-perf-group" role="radiogroup" aria-label="Aluminium-OS Performance Mode">
+        <div class="w42-perf-group" role="radiogroup" aria-label="Compositor Performance Mode">
           ${perfButtonsHtml}
         </div>
       </div>
@@ -799,7 +994,7 @@
             id="w42-brightness-slider"
             class="w42-slider-input"
             type="range"
-            min="0"
+            min="25"
             max="100"
             value="85"
             aria-label="Display Brightness"
@@ -825,6 +1020,31 @@
           />
         </div>
       </div>
+
+      <div class="w42-cc-card" id="w42-telemetry-card">
+        <div class="w42-cc-section-head">
+          <span>System Telemetry</span>
+          <span class="w42-cc-status-pill" id="w42-status-pill">Probing…</span>
+        </div>
+        <div class="w42-cc-telemetry-grid">
+          <div class="w42-cc-telemetry-cell">
+            <span class="w42-cc-telemetry-k">Host</span>
+            <span class="w42-cc-telemetry-v" id="w42-tel-host">kira-host</span>
+          </div>
+          <div class="w42-cc-telemetry-cell">
+            <span class="w42-cc-telemetry-k">Compute</span>
+            <span class="w42-cc-telemetry-v" id="w42-tel-compute">Offline Fallback</span>
+          </div>
+          <div class="w42-cc-telemetry-cell">
+            <span class="w42-cc-telemetry-k">Graphics</span>
+            <span class="w42-cc-telemetry-v" id="w42-tel-gpu">Probing…</span>
+          </div>
+          <div class="w42-cc-telemetry-cell">
+            <span class="w42-cc-telemetry-k">Kernel</span>
+            <span class="w42-cc-telemetry-v" id="w42-tel-kernel">Local Shell</span>
+          </div>
+        </div>
+      </div>
     `;
 
     document.body.appendChild(panel);
@@ -838,6 +1058,46 @@
       volume: 72,
     };
 
+    const statusPillEl = panel.querySelector('#w42-status-pill');
+    const telHostEl = panel.querySelector('#w42-tel-host');
+    const telComputeEl = panel.querySelector('#w42-tel-compute');
+    const telGpuEl = panel.querySelector('#w42-tel-gpu');
+    const telKernelEl = panel.querySelector('#w42-tel-kernel');
+    const brightnessSlider = panel.querySelector('#w42-brightness-slider');
+    const brightnessVal = panel.querySelector('#w42-brightness-val');
+    const volumeSlider = panel.querySelector('#w42-volume-slider');
+    const volumeVal = panel.querySelector('#w42-volume-val');
+
+    function applyStatus(status) {
+      const s = status || normalizeStatusPayload(null);
+      if (statusPillEl) {
+        statusPillEl.textContent = s.live ? 'Live · /api/status' : 'Offline Fallback';
+        statusPillEl.classList.toggle('is-offline', !s.live);
+      }
+      if (telHostEl) {
+        telHostEl.textContent = s.host || 'kira-host';
+        telHostEl.title = telHostEl.textContent;
+      }
+      if (telComputeEl) {
+        const computeParts = [];
+        if (s.cpus != null) computeParts.push(`${s.cpus} vCPU`);
+        if (s.ramGib != null) computeParts.push(`${s.ramGib} GiB`);
+        telComputeEl.textContent = computeParts.length > 0 ? computeParts.join(' · ') : 'Local Fallback';
+      }
+      if (telGpuEl) {
+        telGpuEl.textContent =
+          s.vulkanIcds != null
+            ? `${s.vulkanIcds} Vulkan ICD${s.vulkanIcds === 1 ? '' : 's'}`
+            : s.live
+              ? 'Vulkan Ready'
+              : 'Offline';
+      }
+      if (telKernelEl) {
+        telKernelEl.textContent = s.kernel || (s.live ? s.version : 'Local Shell');
+        telKernelEl.title = telKernelEl.textContent;
+      }
+    }
+
     function setOpen(next) {
       isOpen = Boolean(next);
       panel.classList.toggle('is-open', isOpen);
@@ -846,6 +1106,81 @@
       document.dispatchEvent(
         new CustomEvent('w42:control-center-toggle', { detail: { open: isOpen } })
       );
+    }
+
+    function setToggleState(id, nextActive, { emit = true } = {}) {
+      const spec = CONNECTIVITY_ITEMS.find((item) => item.id === id);
+      if (!spec) return;
+      const active = Boolean(nextActive);
+      state.connectivity[id] = active;
+
+      const btn = panel.querySelector(`[data-w42-toggle="${id}"]`);
+      if (btn) {
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+        const stateEl = btn.querySelector('.w42-cc-toggle-state');
+        if (stateEl) stateEl.textContent = active ? spec.onText : spec.offText;
+      }
+
+      if (id === 'gamemode') {
+        document.documentElement.dataset.gamemode = active ? 'on' : 'off';
+      } else if (id === 'focus') {
+        document.documentElement.dataset.focus = active ? 'dnd' : 'off';
+      }
+
+      if (emit) {
+        document.dispatchEvent(
+          new CustomEvent('w42:control-center-change', {
+            detail: { control: id, value: active, state: { ...state } },
+          })
+        );
+        window.dispatchEvent(
+          new CustomEvent('kira:setting-change', {
+            detail: { key: id, value: active, source: 'w42' },
+          })
+        );
+      }
+    }
+
+    function setBrightness(val, { emit = true } = {}) {
+      const clamped = Math.max(25, Math.min(100, Math.round(Number(val) || 85)));
+      state.brightness = clamped;
+      if (brightnessSlider) brightnessSlider.value = String(clamped);
+      if (brightnessVal) brightnessVal.textContent = `${clamped}%`;
+      document.documentElement.style.setProperty('--w42-display-brightness', `${clamped}%`);
+      document.documentElement.style.setProperty('--kira-brightness', String(0.35 + (clamped / 100) * 0.65));
+      if (emit) {
+        document.dispatchEvent(
+          new CustomEvent('w42:control-center-change', {
+            detail: { control: 'brightness', value: clamped, state: { ...state } },
+          })
+        );
+        window.dispatchEvent(
+          new CustomEvent('kira:setting-change', {
+            detail: { key: 'brightness', value: clamped, source: 'w42' },
+          })
+        );
+      }
+    }
+
+    function setVolume(val, { emit = true } = {}) {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(val) ?? 72)));
+      state.volume = clamped;
+      if (volumeSlider) volumeSlider.value = String(clamped);
+      if (volumeVal) volumeVal.textContent = clamped === 0 ? 'Muted' : `${clamped}%`;
+      document.documentElement.style.setProperty('--w42-audio-volume', `${clamped}%`);
+      if (emit) {
+        document.dispatchEvent(
+          new CustomEvent('w42:control-center-change', {
+            detail: { control: 'volume', value: clamped, state: { ...state } },
+          })
+        );
+        window.dispatchEvent(
+          new CustomEvent('kira:setting-change', {
+            detail: { key: 'volume', value: clamped, source: 'w42' },
+          })
+        );
+      }
     }
 
     function applyPerfMode(modeId) {
@@ -878,26 +1213,12 @@
       setOpen(!isOpen);
     });
 
-    // Connectivity toggles
+    // Connectivity & mode toggles
     panel.querySelectorAll('.w42-cc-toggle').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-w42-toggle');
-        const spec = CONNECTIVITY_ITEMS.find((item) => item.id === id);
-        if (!spec) return;
-
-        const nextActive = !state.connectivity[id];
-        state.connectivity[id] = nextActive;
-        btn.classList.toggle('is-active', nextActive);
-        btn.setAttribute('aria-pressed', String(nextActive));
-
-        const stateEl = btn.querySelector('.w42-cc-toggle-state');
-        if (stateEl) stateEl.textContent = nextActive ? spec.onText : spec.offText;
-
-        document.dispatchEvent(
-          new CustomEvent('w42:control-center-change', {
-            detail: { control: id, value: nextActive, state: { ...state } },
-          })
-        );
+        if (!id) return;
+        setToggleState(id, !state.connectivity[id], { emit: true });
       });
     });
 
@@ -910,37 +1231,33 @@
     });
 
     // Sliders
-    const brightnessSlider = panel.querySelector('#w42-brightness-slider');
-    const brightnessVal = panel.querySelector('#w42-brightness-val');
     if (brightnessSlider) {
       brightnessSlider.addEventListener('input', () => {
-        const val = Number(brightnessSlider.value);
-        state.brightness = val;
-        if (brightnessVal) brightnessVal.textContent = `${val}%`;
-        document.documentElement.style.setProperty('--w42-display-brightness', `${val}%`);
-        document.dispatchEvent(
-          new CustomEvent('w42:control-center-change', {
-            detail: { control: 'brightness', value: val, state: { ...state } },
-          })
-        );
+        setBrightness(Number(brightnessSlider.value), { emit: true });
       });
     }
 
-    const volumeSlider = panel.querySelector('#w42-volume-slider');
-    const volumeVal = panel.querySelector('#w42-volume-val');
     if (volumeSlider) {
       volumeSlider.addEventListener('input', () => {
-        const val = Number(volumeSlider.value);
-        state.volume = val;
-        if (volumeVal) volumeVal.textContent = `${val}%`;
-        document.documentElement.style.setProperty('--w42-audio-volume', `${val}%`);
-        document.dispatchEvent(
-          new CustomEvent('w42:control-center-change', {
-            detail: { control: 'volume', value: val, state: { ...state } },
-          })
-        );
+        setVolume(Number(volumeSlider.value), { emit: true });
       });
     }
+
+    // Bidirectional sync with dock_topbar.js Control Center
+    window.addEventListener('kira:setting-change', (event) => {
+      const detail = event?.detail;
+      if (!detail || typeof detail !== 'object' || detail.source === 'w42') return;
+      if (detail.key === 'brightness' && Number.isFinite(Number(detail.value))) {
+        setBrightness(Number(detail.value), { emit: false });
+      } else if (detail.key === 'volume' && Number.isFinite(Number(detail.value))) {
+        setVolume(Number(detail.value), { emit: false });
+      } else if (
+        (detail.key === 'wifi' || detail.key === 'bluetooth' || detail.key === 'gamemode' || detail.key === 'focus') &&
+        typeof detail.value === 'boolean'
+      ) {
+        setToggleState(detail.key, detail.value, { emit: false });
+      }
+    });
 
     // Apply initial performance mode CSS variable explicitly
     applyPerfMode('balanced-4g');
@@ -951,6 +1268,7 @@
       setOpen,
       isOpen: () => isOpen,
       setPerformanceMode: applyPerfMode,
+      applyStatus,
       getState: () => ({ ...state, connectivity: { ...state.connectivity } }),
     };
   }
@@ -962,6 +1280,16 @@
     injectStyles();
     const islandApi = mountDynamicIsland();
     const ccApi = mountControlCenter();
+
+    async function refreshStatus() {
+      const status = await fetchLiveStatus();
+      if (islandApi) islandApi.applyStatus(status);
+      if (ccApi) ccApi.applyStatus(status);
+      return status;
+    }
+
+    refreshStatus();
+    const statusInterval = window.setInterval(refreshStatus, STATUS_POLL_MS);
 
     // Global keyboard shortcut (Alt+C) & Escape dismissal
     document.addEventListener('keydown', (event) => {
@@ -975,8 +1303,18 @@
       }
 
       if (event.key === 'Escape') {
-        if (ccApi && ccApi.isOpen()) ccApi.setOpen(false);
-        if (islandApi && islandApi.isExpanded()) islandApi.setExpanded(false);
+        let dismissed = false;
+        if (ccApi && ccApi.isOpen()) {
+          ccApi.setOpen(false);
+          dismissed = true;
+        }
+        if (islandApi && islandApi.isExpanded()) {
+          islandApi.setExpanded(false);
+          dismissed = true;
+        }
+        if (dismissed) {
+          event.preventDefault();
+        }
       }
     });
 
@@ -1003,6 +1341,8 @@
       window.KiraW42IslandControl = {
         island: islandApi,
         controlCenter: ccApi,
+        refreshStatus,
+        stopPolling: () => window.clearInterval(statusInterval),
       };
     }
   }

@@ -145,18 +145,18 @@ function injectStyles() {
 
     /* Translucent Left Sidebar (macOS Finder Vibrancy) */
     .kf-sidebar {
-      width: 212px;
-      min-width: 176px;
-      max-width: 240px;
+      width: 216px;
+      min-width: 180px;
+      max-width: 248px;
       min-height: 0;
       display: flex;
       flex-direction: column;
       padding: 10px 8px 8px;
-      background: var(--kira-sidebar-bg, linear-gradient(180deg, rgba(24, 31, 45, 0.72) 0%, rgba(17, 22, 34, 0.78) 100%));
-      backdrop-filter: blur(26px) saturate(175%);
-      -webkit-backdrop-filter: blur(26px) saturate(175%);
-      border-right: 1px solid var(--kira-border, rgba(255, 255, 255, 0.10));
-      box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+      background: var(--kira-sidebar-bg, linear-gradient(180deg, rgba(26, 34, 50, 0.78) 0%, rgba(15, 20, 32, 0.84) 100%));
+      backdrop-filter: blur(32px) saturate(190%);
+      -webkit-backdrop-filter: blur(32px) saturate(190%);
+      border-right: 1px solid var(--kira-border, rgba(255, 255, 255, 0.11));
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset -1px 0 0 rgba(255, 255, 255, 0.05);
       flex-shrink: 0;
       overflow: hidden;
     }
@@ -264,10 +264,15 @@ function injectStyles() {
       color: #ffffff;
     }
 
+    .kf-sidebar-item:focus-visible {
+      outline: 1.5px solid rgba(96, 165, 250, 0.75);
+      outline-offset: -1px;
+    }
+
     .kf-sidebar-item.is-active {
-      background: var(--kira-accent-soft, rgba(59, 130, 246, 0.24));
+      background: var(--kira-accent-soft, linear-gradient(180deg, rgba(59, 130, 246, 0.30) 0%, rgba(37, 99, 235, 0.22) 100%));
       color: #ffffff;
-      box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.32);
+      box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.20), inset 0 0 0 1px rgba(96, 165, 250, 0.38);
     }
 
     .kf-sidebar-icon {
@@ -583,6 +588,11 @@ function injectStyles() {
       overflow-y: auto;
       overflow-x: hidden;
       position: relative;
+      outline: none;
+    }
+
+    .kf-table-wrap:focus-visible {
+      box-shadow: inset 0 0 0 1.5px rgba(96, 165, 250, 0.45);
     }
 
     .kf-table {
@@ -951,6 +961,91 @@ function injectStyles() {
       white-space: nowrap;
       flex-shrink: 0;
     }
+
+    /* macOS Finder Quick-Look Metadata Preview Strip */
+    .kf-meta-preview {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 36px;
+      padding: 6px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: linear-gradient(180deg, rgba(22, 29, 43, 0.78) 0%, rgba(16, 22, 34, 0.88) 100%);
+      backdrop-filter: blur(18px) saturate(165%);
+      -webkit-backdrop-filter: blur(18px) saturate(165%);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .kf-meta-identity {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .kf-meta-icon {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .kf-meta-name {
+      color: #f8fafc;
+      font-size: 12px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .kf-meta-fields {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .kf-meta-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .kf-meta-label {
+      color: rgba(148, 163, 184, 0.78);
+      font-weight: 500;
+    }
+
+    .kf-meta-val {
+      color: #e2e8f0;
+      font-family: var(--kira-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .kf-meta-hint {
+      color: rgba(148, 163, 184, 0.76);
+      font-size: 11px;
+      font-family: var(--kira-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -982,6 +1077,59 @@ function formatSize(bytes, isDir) {
   if (mb < 1024) return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(2)} MB`;
   const gb = mb / 1024;
   return `${gb.toFixed(2)} GB`;
+}
+
+function formatPermissions(item, isDir) {
+  if (item && typeof item.permissions === 'string' && item.permissions.trim()) {
+    return item.permissions.trim();
+  }
+  const rawMode = item ? item.mode : undefined;
+  if (typeof rawMode === 'string' && rawMode.trim()) {
+    return rawMode.trim();
+  }
+  if (typeof rawMode === 'number' && Number.isFinite(rawMode) && rawMode >= 0) {
+    const perms = rawMode & 0o777;
+    const prefix = isDir ? 'd' : item?.type === 'symlink' ? 'l' : '-';
+    const bits = [
+      (perms & 0o400) ? 'r' : '-',
+      (perms & 0o200) ? 'w' : '-',
+      (perms & 0o100) ? 'x' : '-',
+      (perms & 0o040) ? 'r' : '-',
+      (perms & 0o020) ? 'w' : '-',
+      (perms & 0o010) ? 'x' : '-',
+      (perms & 0o004) ? 'r' : '-',
+      (perms & 0o002) ? 'w' : '-',
+      (perms & 0o001) ? 'x' : '-',
+    ].join('');
+    return `${prefix}${bits}`;
+  }
+  if (isDir) return 'drwxr-xr-x';
+  if (item?.type === 'symlink') return 'lrwxrwxrwx';
+  const name = String(item?.name || '').toLowerCase();
+  const entryPath = normalizeDirPath(item?.path || '');
+  if (entryPath.startsWith('build/') || name.endsWith('.sh') || name.endsWith('.bash')) {
+    return '-rwxr-xr-x';
+  }
+  return '-rw-r--r--';
+}
+
+function formatModifiedTimestamp(rawMtime) {
+  if (rawMtime === null || rawMtime === undefined || rawMtime === '') {
+    return { label: '—', iso: '' };
+  }
+  const date = new Date(rawMtime);
+  if (Number.isNaN(date.getTime())) {
+    return { label: String(rawMtime), iso: String(rawMtime) };
+  }
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return {
+    label: `${yyyy}-${mm}-${dd} ${hh}:${min}`,
+    iso: date.toISOString(),
+  };
 }
 
 function classifyEntry(name, isDir) {
@@ -1219,11 +1367,17 @@ async function fetchDirectoryEntries(api, dirPath) {
       );
       const size = isDir ? 0 : Number(item.size ?? 0);
       const meta = classifyEntry(item.name, isDir);
+      const mtime = item.mtime ?? item.modified ?? item.mtimeMs ?? null;
+      const entryType = typeof item.type === 'string' && item.type ? item.type : (isDir ? 'dir' : 'file');
+      const permissions = formatPermissions({ ...item, path: entryPath, type: entryType }, isDir);
       return {
         name: item.name,
         path: entryPath,
         isDir,
+        type: entryType,
         size: Number.isFinite(size) ? size : 0,
+        mtime,
+        permissions,
         category: meta.category,
         kindLabel: meta.label,
         badgeTone: meta.badgeTone,
@@ -1525,6 +1679,7 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
   const root = document.createElement('div');
   root.className = 'kf-root';
   root.setAttribute('data-app', 'kira-files');
+  root.tabIndex = 0;
 
   // Left Translucent Sidebar
   const sidebar = document.createElement('aside');
@@ -1713,6 +1868,8 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
   // Directory Table Container
   const tableWrap = document.createElement('div');
   tableWrap.className = 'kf-table-wrap';
+  tableWrap.tabIndex = 0;
+  tableWrap.setAttribute('aria-label', 'Directory entries');
 
   const table = document.createElement('table');
   table.className = 'kf-table';
@@ -1807,7 +1964,13 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
   );
   statusBar.append(statusPrimary, statusMeta);
 
-  main.append(toolbar, quickBar, tableWrap, statusBar);
+  // File Metadata Preview Strip (Size, Permissions, Modified Timestamp)
+  const metaPreview = document.createElement('section');
+  metaPreview.className = 'kf-meta-preview';
+  metaPreview.setAttribute('data-role', 'metadata-preview');
+  metaPreview.setAttribute('aria-label', 'Selected item metadata preview');
+
+  main.append(toolbar, quickBar, tableWrap, metaPreview, statusBar);
   root.append(sidebar, main);
 
   function updateSidebarSelection() {
@@ -1919,7 +2082,15 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
       breadcrumbs.appendChild(virtualPill);
     }
 
-    breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
+    if (typeof breadcrumbs.scrollTo === 'function') {
+      try {
+        breadcrumbs.scrollTo({ left: breadcrumbs.scrollWidth, behavior: 'smooth' });
+      } catch {
+        breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
+      }
+    } else {
+      breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
+    }
   }
 
   function getVisibleEntries() {
@@ -2028,12 +2199,71 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
     };
   }
 
+  function renderMetadataPreview(selectedEntry) {
+    metaPreview.textContent = '';
+
+    if (!selectedEntry) {
+      const hint = document.createElement('span');
+      hint.className = 'kf-meta-hint';
+      hint.textContent = 'Metadata Preview • ↑/↓ Select · ↵ Open · ⌫ Parent folder';
+      metaPreview.appendChild(hint);
+      return;
+    }
+
+    const identity = document.createElement('div');
+    identity.className = 'kf-meta-identity';
+
+    const icon = document.createElement('span');
+    icon.className = 'kf-meta-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = getSvgIcon(selectedEntry.category);
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'kf-meta-name';
+    nameEl.textContent = selectedEntry.isDir ? `${selectedEntry.name}/` : selectedEntry.name;
+    nameEl.title = selectedEntry.path;
+
+    identity.append(icon, nameEl);
+
+    const fields = document.createElement('div');
+    fields.className = 'kf-meta-fields';
+
+    const makeField = (label, value, attrName, tooltip) => {
+      const wrap = document.createElement('span');
+      wrap.className = 'kf-meta-field';
+      const lbl = document.createElement('span');
+      lbl.className = 'kf-meta-label';
+      lbl.textContent = label;
+      const val = document.createElement('span');
+      val.className = 'kf-meta-val';
+      val.textContent = value;
+      val.setAttribute(`data-meta-${attrName}`, value);
+      if (tooltip) val.title = tooltip;
+      wrap.append(lbl, val);
+      return wrap;
+    };
+
+    const sizeLabel = formatSize(selectedEntry.size, selectedEntry.isDir);
+    const sizeTip = selectedEntry.isDir ? 'Directory' : `${selectedEntry.size.toLocaleString()} bytes`;
+    const permLabel = selectedEntry.permissions || formatPermissions(selectedEntry, selectedEntry.isDir);
+    const modInfo = formatModifiedTimestamp(selectedEntry.mtime);
+
+    fields.append(
+      makeField('Size', sizeLabel, 'size', sizeTip),
+      makeField('Perms', permLabel, 'permissions', `Permissions: ${permLabel}`),
+      makeField('Modified', modInfo.label, 'modified', modInfo.iso || 'Modified timestamp unavailable')
+    );
+
+    metaPreview.append(identity, fields);
+  }
+
   function updateStatusBar(visible = []) {
     const dirLabel = state.currentDir ? `/${state.currentDir}` : '/';
     renderManifestBadge();
     renderStoreAuditBadge();
 
     if (state.loading) {
+      renderMetadataPreview(null);
       statusBar.classList.remove('has-selection');
       statusCount.classList.remove('is-compact');
       statusCount.hidden = false;
@@ -2050,6 +2280,7 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
     }
 
     if (state.error) {
+      renderMetadataPreview(null);
       statusBar.classList.remove('has-selection');
       statusCount.classList.remove('is-compact');
       statusCount.hidden = false;
@@ -2073,6 +2304,8 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
     const selectedEntry = state.selectedPath
       ? visible.find((e) => e.path === state.selectedPath) || null
       : null;
+
+    renderMetadataPreview(selectedEntry);
 
     if (selectedEntry) {
       statusBar.classList.add('has-selection');
@@ -2301,12 +2534,17 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
       if (finderRoot && Array.isArray(finderRoot.fallbackEntries)) {
         state.currentDir = normalized;
         state.entries = finderRoot.fallbackEntries.map((item) => {
-          const meta = classifyEntry(item.name, Boolean(item.isDir));
+          const isDir = Boolean(item.isDir);
+          const entryPath = normalizeDirPath(item.path);
+          const meta = classifyEntry(item.name, isDir);
           return {
             name: item.name,
-            path: normalizeDirPath(item.path),
-            isDir: Boolean(item.isDir),
+            path: entryPath,
+            isDir,
+            type: isDir ? 'dir' : 'file',
             size: Number(item.size || 0),
+            mtime: item.mtime || null,
+            permissions: formatPermissions({ ...item, path: entryPath }, isDir),
             category: meta.category,
             kindLabel: meta.label,
             badgeTone: meta.badgeTone,
@@ -2327,6 +2565,89 @@ export function createFilesApp(apiOrContainer = {}, ctx = null) {
       renderTable();
     }
   }
+
+  function selectEntryAtIndex(visible, index) {
+    if (!Array.isArray(visible) || visible.length === 0) return;
+    const clamped = Math.max(0, Math.min(visible.length - 1, index));
+    const entry = visible[clamped];
+    if (!entry) return;
+    state.selectedPath = entry.path;
+    inspectSelectedEntry(entry);
+    renderTable();
+    const selectedRow = tbody.querySelector('tr.kf-row.is-selected');
+    if (selectedRow && typeof selectedRow.scrollIntoView === 'function') {
+      selectedRow.scrollIntoView({ block: 'nearest' });
+    }
+    if (!entry.isDir && api && typeof api.onSelectFile === 'function') {
+      api.onSelectFile(entry);
+    }
+  }
+
+  root.addEventListener('keydown', (e) => {
+    const target = e.target;
+    const isTypingInInput =
+      target === searchInput ||
+      (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
+
+    if (target === searchInput) {
+      if (e.key === 'ArrowDown') {
+        const visible = getVisibleEntries();
+        if (visible.length > 0) {
+          e.preventDefault();
+          tableWrap.focus();
+          selectEntryAtIndex(visible, 0);
+        }
+      } else if (e.key === 'Escape' && searchInput.value) {
+        e.preventDefault();
+        searchInput.value = '';
+        state.filterQuery = '';
+        renderTable();
+      }
+      return;
+    }
+
+    if (isTypingInInput || state.loading) return;
+
+    const visible = getVisibleEntries();
+    if (e.key === 'ArrowDown') {
+      if (visible.length === 0) return;
+      e.preventDefault();
+      const idx = state.selectedPath
+        ? visible.findIndex((entry) => entry.path === state.selectedPath)
+        : -1;
+      selectEntryAtIndex(visible, idx < 0 ? 0 : Math.min(visible.length - 1, idx + 1));
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      if (visible.length === 0) return;
+      e.preventDefault();
+      const idx = state.selectedPath
+        ? visible.findIndex((entry) => entry.path === state.selectedPath)
+        : -1;
+      selectEntryAtIndex(visible, idx < 0 ? visible.length - 1 : Math.max(0, idx - 1));
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      if (!state.selectedPath) return;
+      const selected = visible.find((entry) => entry.path === state.selectedPath);
+      if (!selected) return;
+      e.preventDefault();
+      if (selected.isDir) {
+        navigateTo(selected.path, true);
+      } else if (api && typeof api.openFile === 'function') {
+        api.openFile(selected.path, selected);
+      }
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      if (!state.currentDir) return;
+      e.preventDefault();
+      navigateTo(getParentDir(state.currentDir), true);
+    }
+  });
 
   function navigateTo(dirPath, pushHistory = true) {
     const normalized = normalizeDirPath(dirPath);

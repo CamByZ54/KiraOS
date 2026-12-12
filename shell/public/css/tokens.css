@@ -2011,3 +2011,76 @@ samp {
   --kira-sb-card-bg: rgba(255, 255, 255, 0.95);
 }
 /* === KIRA_T2_SEQUOIA_TOKENS_END === */
+
+
+/* === KIRA_W48_T2_4_HIDPI_GLASS_TOKENS_START (v0.1.0-alpha) === */
+/* --------------------------------------------------------------------------
+   Wave 48 T2-4: 1920x1080 HiDPI Aluminium-OS + macOS/iOS Gaussian Glass
+   - Standardizes blur(28px) saturate(185%) & crisp 1px specular top-rim
+   - Locks 32px Menu Bar & 76px Dock clearance metrics (64px + 12px)
+   - Enhances Spotlight search glass & placeholder contrast (WCAG AA)
+   -------------------------------------------------------------------------- */
+:root {
+  --kira-font-features: 'cv02', 'cv03', 'cv04', 'cv11';
+  --kira-glass-blur: blur(28px) saturate(185%);
+  --menubar-blur: blur(28px) saturate(185%);
+
+  /* Crisp 1px Specular Top-Rim Highlight */
+  --kira-specular-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --kira-glass-specular-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  /* Strict 32px Menu Bar & 76px Dock Viewport Clearance */
+  --menubar-height: 32px;
+  --dock-height: 64px;
+  --dock-margin: 12px;
+  --dock-clearance: 76px;
+
+  /* Spotlight High-Contrast Frosted Glass Tokens */
+  --kira-spotlight-bg: rgba(14, 18, 30, 0.72);
+  --kira-spotlight-bg-focus: rgba(18, 23, 38, 0.84);
+  --kira-spotlight-border: rgba(255, 255, 255, 0.18);
+  --kira-spotlight-border-focus: rgba(124, 140, 255, 0.56);
+  --kira-spotlight-fg: rgba(248, 250, 252, 0.96);
+  --kira-spotlight-placeholder: rgba(226, 232, 240, 0.78);
+}
+
+:root[data-theme="daylight"] {
+  --kira-specular-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --kira-glass-specular-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --kira-spotlight-bg: rgba(255, 255, 255, 0.76);
+  --kira-spotlight-bg-focus: rgba(255, 255, 255, 0.90);
+  --kira-spotlight-border: rgba(15, 23, 42, 0.16);
+  --kira-spotlight-border-focus: rgba(79, 70, 229, 0.52);
+  --kira-spotlight-fg: #14161c;
+  --kira-spotlight-placeholder: rgba(20, 22, 28, 0.64);
+}
+
+:root[data-blur="low"],
+[data-blur="low"] {
+  --kira-glass-blur: blur(12px) saturate(145%);
+  --menubar-blur: blur(12px) saturate(145%);
+  --kira-spotlight-bg: rgba(14, 18, 30, 0.88);
+}
+
+:root[data-glass-opaque='true'],
+[data-glass-opaque='true'] {
+  --kira-glass-blur: none;
+  --menubar-blur: none;
+  --kira-spotlight-bg: #151926;
+  --kira-spotlight-bg-focus: #1b2030;
+  --kira-spotlight-border: #383f56;
+  --kira-spotlight-placeholder: rgba(226, 232, 240, 0.82);
+}
+
+:root[data-glass-guard="aaa"],
+[data-glass-guard="aaa"] {
+  --kira-spotlight-bg: rgba(10, 12, 20, 0.94);
+  --kira-spotlight-bg-focus: rgba(12, 15, 24, 0.97);
+  --kira-spotlight-border: rgba(255, 255, 255, 0.34);
+  --kira-spotlight-placeholder: rgba(241, 245, 249, 0.88);
+}
+/* === KIRA_W48_T2_4_HIDPI_GLASS_TOKENS_END === */

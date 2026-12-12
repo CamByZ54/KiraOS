@@ -97,7 +97,7 @@ static void kcomp_capture_term_once(void) {
     kira_pty_t pty;
     char *sh_argv[] = {
         "/bin/sh", "-c",
-        "echo '$ uname -sr'; uname -sr; echo '$ kira-doctor'; echo 'HEALTHY | W42 Pure-C11 | 0 Errs'",
+        "echo '$ uname -sr'; uname -sr; echo '$ kira-doctor'; echo 'HEALTHY | v0.1.0-alpha Pure-C11 | 0 Errs'",
         NULL
     };
     if (kira_pty_spawn(&pty, sh_argv, 60U, 10U) == 0) {
@@ -293,7 +293,7 @@ static void kcomp_draw_quick_tile(u32 x, u32 y, u32 w, u32 h, u32 glyph_id,
 }
 
 
-static u32  g_cx = 512U, g_cy = 384U;
+static u32  g_cx = 812U, g_cy = 62U;
 static bool g_cc_on[4] = { true, true, true, true };
 static char g_spot_buf[80] = "";
 static char g_status_override[128] = "";
@@ -654,9 +654,16 @@ static void kcomp_render_frame(u32 W, u32 H) {
             if (di_fbi != NULL && di_fbi->pixels != NULL) {
                 kira_w42_draw_dynamic_island_fb(di_fbi->pixels, W, H,
                     (int32_t)di_x, (int32_t)di_y, (int32_t)di_w, (int32_t)di_h);
+                if (!mic_live) {
+                    kira_w45_draw_dynamic_island_pill(di_fbi->pixels, W, H,
+                        (int32_t)(di_x + di_w / 2U), (int32_t)di_y,
+                        di_w, di_h, di_dot & 0x00FFFFFFU, true);
+                }
             }
         }
-        ksdf_fill_circle_aa((i32)(di_x + 16U), (i32)(di_y + di_h / 2U), 4, di_dot);
+        if (mic_live) {
+            ksdf_fill_circle_aa((i32)(di_x + 16U), (i32)(di_y + di_h / 2U), 4, di_dot);
+        }
 
         char di_text[40];
         if (mic_live) {
@@ -770,7 +777,7 @@ static void kcomp_render_frame(u32 W, u32 H) {
         ksdf_draw_text_smooth(cx + 20U, cy + 14U, "Control Center", cc_ink, 1U);
 
         kcomp_draw_quick_tile(L.cc_tiles[0].x, L.cc_tiles[0].y, L.cc_tiles[0].w, L.cc_tiles[0].h,
-                              KGLYPH_WIFI,    g_cc_on[0] ? 0xFF0284C7U : 0xFF475569U, "Network",   g_cc_on[0] ? "Linux Stack" : "Offline");
+                              KGLYPH_WIFI,    g_cc_on[0] ? 0xFF0284C7U : 0xFF475569U, "Network",   g_cc_on[0] ? "KiraNet Stack" : "Offline");
         kcomp_draw_quick_tile(L.cc_tiles[1].x, L.cc_tiles[1].y, L.cc_tiles[1].w, L.cc_tiles[1].h,
                               KGLYPH_BT,      g_cc_on[1] ? 0xFF4F46E5U : 0xFF475569U, "Bluetooth", g_cc_on[1] ? "BlueZ / LE"  : "Off");
         kcomp_draw_quick_tile(L.cc_tiles[2].x, L.cc_tiles[2].y, L.cc_tiles[2].w, L.cc_tiles[2].h,
@@ -995,6 +1002,13 @@ int main(int argc, char **argv) {
         int rc_rp = kira_w45_render_polish_selftest();
         if (rc_t2 == 0 && rc_rp == 0) {
             printf("[kira-compositor] W45-T2 SELFTEST PASS (iosurface=ok coreaudio_hal=ok continuity=ok android_input=ok render_polish=ok)\n");
+        extern int kira_sdf_w48_selftest(void);
+        extern int kira_action_w48_selftest(void);
+        if (kira_sdf_w48_selftest() != 0 || kira_action_w48_selftest() != 0) {
+            fprintf(stderr, "[kira-compositor] SELFTEST FAIL: RFC-W48-T2 selftest failed\n");
+            return 1;
+        }
+        printf("[kira-compositor] RFC-W48-T2 PASS (N215_appintent_consent=ok sdf_kerning=ok)\n");
             return 0;
         }
         fprintf(stderr, "[kira-compositor] W45-T2 SELFTEST FAIL (t2=%d rp=%d)\n", rc_t2, rc_rp);
@@ -1425,8 +1439,8 @@ int main(int argc, char **argv) {
     if (demo_evdev) {
         /* Feed real Linux struct input_event packets (mouse move to Game Mode + BTN_LEFT + keyboard "run gta") */
         struct input_event seq[] = {
-            { {0,0}, EV_REL, REL_X, 378 },
-            { {0,0}, EV_REL, REL_Y, -130 },
+            { {0,0}, EV_REL, REL_X, 78 },
+            { {0,0}, EV_REL, REL_Y, 192 },
             { {0,0}, EV_KEY, BTN_LEFT, 1 },
             { {0,0}, EV_KEY, KEY_R, 1 }, { {0,0}, EV_KEY, KEY_U, 1 }, { {0,0}, EV_KEY, KEY_N, 1 },
             { {0,0}, EV_KEY, KEY_SPACE, 1 },
@@ -1449,9 +1463,6 @@ int main(int argc, char **argv) {
             (void)kira_w42_comp_commit_frame(&w42_st, 4100u, w42_status, sizeof(w42_status));
             (void)kira_w42_sdf_kern_advance('A', 'V', 8);
             (void)kira_w45_sdf_kern_delta('A', 'V');
-            if (render_buf && W >= 640u && H >= 480u) {
-                kira_w45_draw_dynamic_island_pill(render_buf, W, H, 318, 6, 84u, 20u, 0x34D399u, true);
-            }
             if (render_buf) {
                 kira_w42_draw_specular_border_fb(render_buf, W, H,
                     w42_st.layout.dock.x, w42_st.layout.dock.y,

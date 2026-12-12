@@ -804,8 +804,23 @@ static void ksdf_init_glyph_metrics(void) {
             g_ksdf_glyph_lsb[gi] = 0U;
             g_ksdf_glyph_adv[gi] = 4U;
         } else {
-            g_ksdf_glyph_lsb[gi] = (uint8_t)min_col;
-            g_ksdf_glyph_adv[gi] = (uint8_t)((max_col - min_col + 1U) + 1U);
+            u32 lsb = min_col;
+            u32 adv = (max_col - min_col + 1U) + 1U;
+            switch ((char)(KSDF_FONT_FIRST + gi)) {
+                case 'i': case 'l': if (adv > 4U) { adv = 4U; } break;
+                case '1':           if (adv > 6U) { adv = 6U; } break;
+                case '\'': case '.': case ':': case '!':
+                    if (adv > 3U) { adv = 3U; }
+                    break;
+                case '|':
+                    if (lsb > 0U) { lsb -= 1U; }
+                    if (adv < 5U) { adv = 5U; }
+                    break;
+                default:
+                    break;
+            }
+            g_ksdf_glyph_lsb[gi] = (uint8_t)lsb;
+            g_ksdf_glyph_adv[gi] = (uint8_t)adv;
         }
     }
     g_ksdf_metrics_ready = true;
@@ -924,6 +939,17 @@ static u32 ksdf_draw_glyph_surf(const ksdf_surface_t *s,
     return adv;
 }
 
+int kira_sdf_kerning_pair_adjust(char prev, char curr) {
+    static const struct { char a; char b; int8_t adj; } pairs[] = {
+        {'A','V',-1}, {'V','A',-1}, {'T','o',-1}, {'T','r',-1}, {'T','a',-1},
+        {'W','e',-1}, {'W','a',-1}, {'K','i',-1}, {'F','i',-1}, {'L','t',-1}
+    };
+    for (usize i = 0U; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        if (pairs[i].a == prev && pairs[i].b == curr) return (int)pairs[i].adj;
+    }
+    return 0;
+}
+
 static void ksdf_draw_text_smooth_surf(const ksdf_surface_t *s,
                                        u32 x, u32 y, const char *str,
                                        u32 fg, u32 scale) {
@@ -932,13 +958,21 @@ static void ksdf_draw_text_smooth_surf(const ksdf_surface_t *s,
     u32 sc = ksdf_clamp_scale(scale);
     u32 cx = x, cy = y, lh = KSDF_LINE_HEIGHT_1X * sc;
     u32 tabw = (u32)g_ksdf_glyph_adv[0] * sc * 4U;
+    char prev = '\0';
 
     for (usize i = 0U; str[i] != '\0'; i++) {
         char c = str[i];
-        if (c == '\n')      { cx = x; cy += lh; }
-        else if (c == '\r') { cx = x; }
-        else if (c == '\t') { cx += tabw; }
-        else                { cx += ksdf_draw_glyph_surf(s, cx, cy, c, fg, sc); }
+        if (c == '\n')      { cx = x; cy += lh; prev = '\0'; }
+        else if (c == '\r') { cx = x; prev = '\0'; }
+        else if (c == '\t') { cx = (cx <= UINT32_MAX - tabw) ? (cx + tabw) : UINT32_MAX; prev = '\0'; }
+        else {
+            i32 kern = (prev != '\0') ? (i32)kira_sdf_kerning_pair_adjust(prev, c) * (i32)sc : 0;
+            if (kern < 0) { u32 ka = (u32)(-kern); cx = (cx >= x + ka) ? (cx - ka) : x; }
+            else if (kern > 0) { u32 kp = (u32)kern; cx = (cx <= UINT32_MAX - kp) ? (cx + kp) : UINT32_MAX; }
+            u32 adv = ksdf_draw_glyph_surf(s, cx, cy, c, fg, sc);
+            cx = (cx <= UINT32_MAX - adv) ? (cx + adv) : UINT32_MAX;
+            prev = c;
+        }
     }
 }
 
@@ -957,29 +991,37 @@ void ksdf_measure_text_bounds(const char *s, u32 scale,
 
     if (!g_ksdf_metrics_ready) ksdf_init_glyph_metrics();
     u32 sc = ksdf_clamp_scale(scale), cur_w = 0U, max_w = 0U, lines = 1U;
+    u32 lh = KSDF_LINE_HEIGHT_1X * sc;
     u32 tabw = (u32)g_ksdf_glyph_adv[0] * sc * 4U;
+    char prev = '\0';
 
     for (usize i = 0U; s[i] != '\0'; i++) {
         char c = s[i];
         if (c == '\n') {
             if (cur_w > max_w) max_w = cur_w;
-            cur_w = 0U; lines++;
+            cur_w = 0U; lines++; prev = '\0';
         } else if (c == '\r') {
             if (cur_w > max_w) max_w = cur_w;
-            cur_w = 0U;
+            cur_w = 0U; prev = '\0';
         } else if (c == '\t') {
-            cur_w += tabw;
+            cur_w = (cur_w <= UINT32_MAX - tabw) ? (cur_w + tabw) : UINT32_MAX;
+            prev = '\0';
         } else {
+            i32 kern = (prev != '\0') ? (i32)kira_sdf_kerning_pair_adjust(prev, c) * (i32)sc : 0;
+            if (kern < 0) { u32 ka = (u32)(-kern); cur_w = (cur_w > ka) ? (cur_w - ka) : 0U; }
+            else if (kern > 0) { u32 kp = (u32)kern; cur_w = (cur_w <= UINT32_MAX - kp) ? (cur_w + kp) : UINT32_MAX; }
             u8 ch = (u8)c;
             u32 gi = (ch >= KSDF_FONT_FIRST && ch <= KSDF_FONT_LAST)
                      ? (u32)(ch - KSDF_FONT_FIRST) : (u32)('?' - KSDF_FONT_FIRST);
-            cur_w += (u32)g_ksdf_glyph_adv[gi] * sc;
+            u32 adv = (u32)g_ksdf_glyph_adv[gi] * sc;
+            cur_w = (cur_w <= UINT32_MAX - adv) ? (cur_w + adv) : UINT32_MAX;
+            prev = c;
         }
     }
     if (cur_w > max_w) max_w = cur_w;
     out_bounds->width  = max_w;
     out_bounds->lines  = lines;
-    out_bounds->height = lines * (KSDF_LINE_HEIGHT_1X * sc);
+    out_bounds->height = (lines <= UINT32_MAX / lh) ? (lines * lh) : UINT32_MAX;
 }
 
 u32 ksdf_measure_text(const char *s, u32 scale) {
@@ -1192,5 +1234,32 @@ int ksdf_selftest(void) {
     if (s.pixels[32U * s.stride + 32U] != 0xFF000000U) return -24;
 
     g_ksdf_stats.selftest_passed = 1U;
+    return NOVA_OK;
+}
+
+int kira_sdf_w48_selftest(void) {
+    if (!g_ksdf_metrics_ready) ksdf_init_glyph_metrics();
+    u32 w_W = ksdf_measure_text("W", 1U);
+    if (ksdf_measure_text("i", 1U) >= w_W || ksdf_measure_text("l", 1U) >= w_W) return -1;
+    if (ksdf_measure_text("1", 1U) >= w_W || ksdf_measure_text(".:!'", 1U) >= w_W * 4U) return -2;
+    if (ksdf_measure_text("|", 1U) < 5U) return -3;
+
+    static const char kpairs[10][3] = {
+        "AV", "VA", "To", "Tr", "Ta", "We", "Wa", "Ki", "Fi", "Lt"
+    };
+    for (usize i = 0U; i < 10U; i++) {
+        if (kira_sdf_kerning_pair_adjust(kpairs[i][0], kpairs[i][1]) >= 0) return -4;
+    }
+    if (kira_sdf_kerning_pair_adjust('A', 'B') != 0) return -5;
+    if (ksdf_measure_text("AV", 1U) >= ksdf_measure_text("A", 1U) + ksdf_measure_text("V", 1U)) return -6;
+    if (ksdf_measure_text("AV", 2U) != ksdf_measure_text("AV", 1U) * 2U) return -7;
+    if (ksdf_measure_text(NULL, 1U) != 0U || ksdf_measure_text("", 1U) != 0U) return -8;
+    if (ksdf_measure_text("To|Wa", 0U) != ksdf_measure_text("To|Wa", 1U) ||
+        ksdf_measure_text("To|Wa", 999U) != ksdf_measure_text("To|Wa", KSDF_MAX_TEXT_SCALE)) return -9;
+
+    ksdf_text_bounds_t b;
+    ksdf_measure_text_bounds("To\nAV\r\nKi|Fi", 2U, &b);
+    if (b.lines != 3U || b.width == 0U || b.width >= 200U ||
+        b.height != 3U * KSDF_LINE_HEIGHT_1X * 2U) return -10;
     return NOVA_OK;
 }

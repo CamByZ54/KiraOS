@@ -75,6 +75,8 @@ void ksdf_draw_text_smooth(u32 x, u32 y, const char *s, u32 fg, u32 scale);
 u32  ksdf_measure_text(const char *s, u32 scale);
 void ksdf_measure_text_bounds(const char *s, u32 scale,
                               ksdf_text_bounds_t *out_bounds);
+int  kira_sdf_kerning_pair_adjust(char prev, char curr);
+int  kira_sdf_w48_selftest(void);
 
 /* Anti-aliased modern pointer cursor */
 void ksdf_draw_cursor(u32 x, u32 y);

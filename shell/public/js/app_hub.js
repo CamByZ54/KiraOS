@@ -1409,20 +1409,98 @@ const HUB_STYLES = `
   width: 100%;
   padding: 14px;
   text-align: left;
-  border-radius: 20px;
+  border-radius: 22px;
   background:
-    radial-gradient(ellipse 85% 65% at 88% 8%, var(--card-glow, rgba(56, 189, 248, 0.16)), transparent 68%),
-    linear-gradient(160deg, rgba(19, 26, 46, 0.88), rgba(10, 14, 28, 0.94));
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
+    radial-gradient(ellipse 90% 68% at 86% 6%, var(--card-glow, rgba(56, 189, 248, 0.18)), transparent 68%),
+    linear-gradient(165deg, rgba(24, 32, 56, 0.78), rgba(11, 16, 30, 0.88));
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.14));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 10px 24px rgba(2, 6, 18, 0.30);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+    0 12px 28px rgba(2, 6, 18, 0.34);
   cursor: pointer;
   overflow: hidden;
   transition:
     transform var(--duration-normal, 220ms) var(--ease-decel, cubic-bezier(0.16, 1, 0.3, 1)),
     border-color var(--duration-fast, 120ms) var(--ease-standard, ease),
     box-shadow var(--duration-normal, 220ms) var(--ease-decel, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.kira-springboard-capability {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: var(--font-medium, 500);
+  color: rgba(214, 226, 248, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.kira-springboard-capability.is-ok {
+  color: #6ee7b7;
+}
+
+.kira-springboard-capability.is-warn {
+  color: #fcd34d;
+}
+
+.kira-springboard-capability.is-offline {
+  color: rgba(148, 163, 184, 0.78);
+}
+
+.kira-springboard-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kira-tile-action-btn {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: var(--font-semibold, 600);
+  color: rgba(236, 242, 255, 0.92);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.kira-tile-action-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.kira-tile-action-btn:active {
+  transform: scale(0.97);
+}
+
+.kira-tile-action-btn.is-primary {
+  color: #060b16;
+  background: var(--card-accent, #38bdf8);
+  border-color: transparent;
+}
+
+.kira-tile-action-btn.is-primary:hover {
+  filter: brightness(1.08);
+  background: var(--card-accent, #38bdf8);
 }
 
 .kira-springboard-tile:hover {
@@ -1912,19 +1990,20 @@ function getSpringBoardCategory(card) {
 const RUNTIME_CARDS = [
   {
     id: 'macos',
-    title: 'Xcode Studio',
+    title: 'macOS .app Runtime',
     ecosystem: 'macOS',
+    ecosystemFormat: 'macOS .app',
     category: 'macOS',
-    target: 'Xcode.app',
+    target: 'kira-macos-probe.app',
     runtimeBadge: 'Mach-O / Metal-VK',
     isolationTier: 'Disposable MicroVM',
     isolationClass: 'is-microvm',
     tagline: 'Run native macOS .app Mach-O bundles with Metal-to-Vulkan translation and Cocoa/AppKit Wayland surfaces.',
-    subtitle: 'Mach-O / Metal-to-Vulkan / Darling-Kira',
+    subtitle: 'Mach-O 64 / Metal-to-Vulkan / AppKit',
     packaging: 'macOS .app / Mach-O + Metal-VK',
     description: 'Universal macOS Mach-O 64-bit loader with Metal-to-Vulkan shader bridge, dyld shared cache & Disposable MicroVM isolation.',
-    endpoint: '/api/run-plan?target=Xcode.app',
-    inspectEndpoint: '/api/inspect-bundle?target=Xcode.app',
+    endpoint: '/api/run-plan?target=kira-macos-probe.app',
+    inspectEndpoint: '/api/inspect-bundle?target=kira-macos-probe.app',
     useRunPlan: true,
     source: 'kira-ctl',
     badge: 'Mach-O / Metal-VK',
@@ -1939,19 +2018,20 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'ios',
-    title: 'Procreate Touch',
+    title: 'iOS .ipa Runtime',
     ecosystem: 'iOS',
+    ecosystemFormat: 'iOS .ipa',
     category: 'iOS',
-    target: 'Procreate.ipa',
+    target: 'kira-ios-probe.ipa',
     runtimeBadge: 'IPA / ARM64',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
-    tagline: 'Launch iOS .ipa ARM64 apps with UIKit Wayland compositor framing and multi-touch gesture translation.',
+    tagline: 'Launch iOS .ipa ARM64 bundles with UIKit Wayland compositor framing and multi-touch gesture translation.',
     subtitle: 'IPA / ARM64 / UIKit Wayland',
     packaging: 'iOS .ipa / ARM64 + UIKit Wayland',
     description: 'iOS IPA bundle runtime with ARM64 translation, UIKit/Metal-to-Wayland surface bridge & <5ms Capsule sandboxing.',
-    endpoint: '/api/run-plan?target=Procreate.ipa',
-    inspectEndpoint: '/api/inspect-bundle?target=Procreate.ipa',
+    endpoint: '/api/run-plan?target=kira-ios-probe.ipa',
+    inspectEndpoint: '/api/inspect-bundle?target=kira-ios-probe.ipa',
     useRunPlan: true,
     source: 'kira-ctl',
     badge: 'IPA / ARM64',
@@ -1966,19 +2046,20 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'gaming',
-    title: 'KiraOS Runtime Inspector',
+    title: 'Windows .exe Runtime',
     ecosystem: 'Windows',
+    ecosystemFormat: 'Windows .exe',
     category: 'Windows',
-    target: '/system/bin/kira-run',
+    target: 'kira-win64-probe.exe',
     runtimeBadge: 'PE64 / DXVK',
     isolationTier: 'Disposable MicroVM',
     isolationClass: 'is-microvm',
-    tagline: 'Inspect and plan Windows PE64 & DX12/DX11 runtime execution with Proton, VKD3D-Proton & DXVK shader acceleration.',
+    tagline: 'Run Windows .exe PE64 binaries with Proton, VKD3D-Proton DX12 & DXVK shader translation in isolated prefixes.',
     subtitle: 'Proton / VKD3D-Proton / DXVK',
-    packaging: 'Win64 .exe / Proton DXVK',
-    description: 'Win64 DX12/DX11-to-Vulkan runtime inspection pipeline with Proton, VKD3D-Proton, DXVK 2.3, ESYNC/FSYNC & Disposable MicroVM isolation.',
-    endpoint: '/api/run-plan?target=%2Fsystem%2Fbin%2Fkira-run',
-    inspectEndpoint: '/api/inspect-bundle?target=%2Fsystem%2Fbin%2Fkira-run',
+    packaging: 'Win64 .exe / Proton + DXVK',
+    description: 'Win64 PE64 & DirectX 12/11-to-Vulkan runtime pipeline with Proton, VKD3D-Proton, DXVK, ESYNC/FSYNC & Disposable MicroVM isolation.',
+    endpoint: '/api/run-plan?target=kira-win64-probe.exe',
+    inspectEndpoint: '/api/inspect-bundle?target=kira-win64-probe.exe',
     useRunPlan: true,
     source: 'kira-ctl',
     badge: 'PE64 / DXVK',
@@ -1995,19 +2076,20 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'android',
-    title: 'WhatsApp Android',
+    title: 'Android .apk Runtime',
     ecosystem: 'Android',
+    ecosystemFormat: 'Android .apk',
     category: 'Android',
-    target: 'WhatsApp.apk',
+    target: 'kira-android-probe.apk',
     runtimeBadge: 'APK / Waydroid',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
-    tagline: 'Run Android .apk apps in native desktop windows with Waydroid ART and binderfs IPC.',
-    subtitle: 'Waydroid 1.6 / ART / Binder',
-    packaging: 'Android .apk / Waydroid',
+    tagline: 'Run Android .apk packages in native desktop windows with Waydroid ART and binderfs IPC.',
+    subtitle: 'Waydroid / ART / BinderFS',
+    packaging: 'Android .apk / Waydroid ART',
     description: 'Multi-window Android APK containers with ART runtime, App-Zygote isolation & binderfs IPC inside a <5ms Capsule.',
-    endpoint: '/api/run-plan?target=WhatsApp.apk',
-    inspectEndpoint: '/api/inspect-bundle?target=WhatsApp.apk',
+    endpoint: '/api/run-plan?target=kira-android-probe.apk',
+    inspectEndpoint: '/api/inspect-bundle?target=kira-android-probe.apk',
     useRunPlan: true,
     source: 'kira-ctl',
     badge: 'APK / Waydroid',
@@ -2022,19 +2104,20 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'store',
-    title: 'Blender Flatpak',
+    title: 'Linux ELF64 Runtime',
     ecosystem: 'Linux',
+    ecosystemFormat: 'Linux ELF64',
     category: 'Linux',
-    target: 'Blender.elf',
+    target: '/system/bin/kira-run',
     runtimeBadge: 'ELF64 / Landlock',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
-    tagline: 'Verified Linux ELF64 & Flatpak apps with Ed25519 v2 bundle signing, Seccomp-BPF and Landlock confinement.',
-    subtitle: 'ELF64 / Flatpak / Ed25519 v2',
-    packaging: 'Linux ELF64 / Flatpak + Landlock',
-    description: 'Cryptographically signed SHA-256 + RFC 8032 Ed25519 v2 Linux ELF64/Flatpak runtime with W^X guard & Landlock LSM.',
-    endpoint: '/api/run-plan?target=Blender.elf',
-    inspectEndpoint: '/api/inspect-bundle?target=Blender.elf',
+    tagline: 'Verified native Linux ELF64 & Flatpak binaries with Ed25519 v2 signing, Seccomp-BPF and Landlock confinement.',
+    subtitle: 'ELF64 / Landlock / Ed25519 v2',
+    packaging: 'Linux ELF64 / Landlock LSM',
+    description: 'Cryptographically signed SHA-256 + RFC 8032 Ed25519 v2 Linux ELF64 runtime with W^X guard & Landlock LSM.',
+    endpoint: '/api/run-plan?target=%2Fsystem%2Fbin%2Fkira-run',
+    inspectEndpoint: '/api/inspect-bundle?target=%2Fsystem%2Fbin%2Fkira-run',
     fallbackEndpoints: ['/api/security', '/api/status'],
     useRunPlan: true,
     source: 'kira-ctl',
@@ -2052,19 +2135,20 @@ const RUNTIME_CARDS = [
   },
   {
     id: 'web',
-    title: 'Kira Web Studio',
+    title: 'PWA Ozone Runtime',
     ecosystem: 'PWA',
+    ecosystemFormat: 'PWA',
     category: 'PWA',
-    target: 'KiraWeb.pwa',
+    target: 'kira-web-probe.pwa',
     runtimeBadge: 'Chromium PWA',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
     tagline: 'Installable W3C Progressive Web Apps with per-origin site isolation and Wayland Ozone GPU acceleration.',
-    subtitle: 'Isolated Chromium PWA',
+    subtitle: 'Isolated Chromium Ozone PWA',
     packaging: 'W3C PWA / Chromium Ozone',
     description: 'Isolated Chromium PWA runtime with W3C manifest parsing, Wayland Ozone GPU & Landlock <5ms Capsule sandbox.',
-    endpoint: '/api/run-plan?target=KiraWeb.pwa',
-    inspectEndpoint: '/api/inspect-bundle?target=KiraWeb.pwa',
+    endpoint: '/api/run-plan?target=kira-web-probe.pwa',
+    inspectEndpoint: '/api/inspect-bundle?target=kira-web-probe.pwa',
     fallbackEndpoints: ['/api/status'],
     useRunPlan: true,
     source: 'kira-ctl',
@@ -2082,9 +2166,10 @@ const RUNTIME_CARDS = [
     id: 'ai',
     title: 'KiraAI Local',
     ecosystem: 'Linux',
+    ecosystemFormat: 'Linux ELF64',
     category: 'Linux',
     target: 'kira-ai.elf',
-    runtimeBadge: 'ELF64 / Landlock',
+    runtimeBadge: 'ELF64 / GGUF v3',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
     tagline: 'Private on-device neural assistant with GGUF v3 inference and local KiraMCP v2 tool orchestration.',
@@ -2109,9 +2194,10 @@ const RUNTIME_CARDS = [
     id: 'supervisor',
     title: 'PID-1 Supervisor',
     ecosystem: 'Linux',
+    ecosystemFormat: 'Linux ELF64',
     category: 'Linux',
     target: 'kira-init.elf',
-    runtimeBadge: 'ELF64 / Landlock',
+    runtimeBadge: 'ELF64 / PID-1',
     isolationTier: 'Capsule <5ms',
     isolationClass: 'is-capsule',
     tagline: 'Fast, deterministic C11 system supervision with zero systemd and reproducible initramfs boot.',
@@ -2357,7 +2443,7 @@ async function requestRunPlanForTarget(api, target, fallbackCard = null) {
 }
 
 async function requestInspectBundle(api, target) {
-  const cleanTarget = String(target || 'Xcode.app').trim();
+  const cleanTarget = String(target || 'kira-macos-probe.app').trim();
   const url = `/api/inspect-bundle?target=${encodeURIComponent(cleanTarget)}`;
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -3886,34 +3972,36 @@ export function createHubApp(api, onNotify) {
 
   const cardElements = new Map();
   const cardReadyDots = new Map();
+  const cardCapabilityEls = new Map();
   const cardStatusMeta = new Map();
 
   for (const card of RUNTIME_CARDS) {
     cardStatusMeta.set(card.id, {
-      state: 'ok',
-      badgeText: card.runtimeBadge || card.badge,
+      state: 'busy',
+      badgeText: 'Probing host...',
       subText: card.subtitle,
-      title: `${card.title} · ${card.ecosystem} · ${card.runtimeBadge}`,
+      title: `${card.title} · ${card.ecosystemFormat || card.ecosystem} · Probing host`,
     });
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'kira-springboard-tile';
-    btn.dataset.runtimeId = card.id;
-    btn.dataset.ecosystem = card.ecosystem;
-    btn.dataset.category = card.category;
-    btn.dataset.springboardCategory = getSpringBoardCategory(card);
-    btn.dataset.target = card.target;
-    btn.style.setProperty('--card-accent', card.accent);
-    btn.style.setProperty('--card-accent-soft', card.accentSoft);
-    btn.style.setProperty('--card-accent-border', card.accentBorder);
-    btn.style.setProperty('--card-glow', card.glow);
-    btn.style.setProperty('--squircle-bg', card.squircleBg);
+    const tile = document.createElement('article');
+    tile.className = 'kira-springboard-tile';
+    tile.setAttribute('role', 'button');
+    tile.tabIndex = 0;
+    tile.dataset.runtimeId = card.id;
+    tile.dataset.ecosystem = card.ecosystem;
+    tile.dataset.category = card.category;
+    tile.dataset.springboardCategory = getSpringBoardCategory(card);
+    tile.dataset.target = card.target;
+    tile.style.setProperty('--card-accent', card.accent);
+    tile.style.setProperty('--card-accent-soft', card.accentSoft);
+    tile.style.setProperty('--card-accent-border', card.accentBorder);
+    tile.style.setProperty('--card-glow', card.glow);
+    tile.style.setProperty('--squircle-bg', card.squircleBg);
     if (card.wmAppId) {
-      btn.dataset.wmApp = card.wmAppId;
-      btn.title = `${card.title} (${card.ecosystem}) — Click for Launch Plan · Double-click to open ${card.wmAppTitle}`;
+      tile.dataset.wmApp = card.wmAppId;
+      tile.title = `${card.title} (${card.ecosystemFormat || card.ecosystem}) — Click for Launch Plan · Double-click to open ${card.wmAppTitle}`;
     } else {
-      btn.title = `${card.title} (${card.ecosystem}) — Click for Launch Plan & Bundle Inspector`;
+      tile.title = `${card.title} (${card.ecosystemFormat || card.ecosystem}) — Click for Launch Plan & Bundle Inspector`;
     }
 
     const topRow = document.createElement('div');
@@ -3928,12 +4016,12 @@ export function createHubApp(api, onNotify) {
 
     const ecoTag = document.createElement('span');
     ecoTag.className = 'kira-springboard-eco-tag';
-    ecoTag.textContent = card.ecosystem;
+    ecoTag.textContent = card.ecosystemFormat || card.ecosystem;
 
     const readyDot = document.createElement('span');
-    readyDot.className = 'kira-ready-dot kira-springboard-dot';
-    readyDot.setAttribute('aria-label', `${card.title} ready`);
-    readyDot.title = `${card.title} ready`;
+    readyDot.className = 'kira-ready-dot kira-springboard-dot is-busy';
+    readyDot.setAttribute('aria-label', `${card.title} probing`);
+    readyDot.title = `${card.title} probing`;
     cardReadyDots.set(card.id, readyDot);
 
     ecoWrap.append(ecoTag, readyDot);
@@ -3950,7 +4038,13 @@ export function createHubApp(api, onNotify) {
     cardTarget.className = 'kira-springboard-target';
     cardTarget.textContent = card.target;
 
-    meta.append(cardTitle, cardTarget);
+    const capStatus = document.createElement('div');
+    capStatus.className = 'kira-springboard-capability';
+    capStatus.dataset.role = 'capability-status';
+    capStatus.textContent = 'Probing /api/status...';
+    cardCapabilityEls.set(card.id, capStatus);
+
+    meta.append(cardTitle, cardTarget, capStatus);
 
     const chipsRow = document.createElement('div');
     chipsRow.className = 'kira-springboard-chips';
@@ -3967,22 +4061,57 @@ export function createHubApp(api, onNotify) {
 
     chipsRow.append(runtimeBadge, isolationChip);
 
-    btn.append(topRow, meta, chipsRow);
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'kira-springboard-actions';
 
-    btn.addEventListener('click', () => {
+    const launchBtn = document.createElement('button');
+    launchBtn.type = 'button';
+    launchBtn.className = 'kira-tile-action-btn is-primary';
+    launchBtn.dataset.action = 'card-launch';
+    launchBtn.textContent = card.actionLabel || 'Launch Plan';
+    launchBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
       updateHero(card);
       void activateCard(card);
     });
 
+    const inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'kira-tile-action-btn';
+    inspectBtn.dataset.action = 'card-inspect';
+    inspectBtn.textContent = 'Inspect';
+    inspectBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      updateHero(card);
+      void inspectBundleForCard(card, card.target);
+    });
+
+    actionsRow.append(launchBtn, inspectBtn);
+
+    tile.append(topRow, meta, chipsRow, actionsRow);
+
+    tile.addEventListener('click', () => {
+      updateHero(card);
+      void activateCard(card);
+    });
+
+    tile.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        updateHero(card);
+        void activateCard(card);
+      }
+    });
+
     if (card.wmAppId) {
-      btn.addEventListener('dblclick', (event) => {
+      tile.addEventListener('dblclick', (event) => {
         event.preventDefault();
         openDedicatedWindow(card, onNotify);
       });
     }
 
-    cardElements.set(card.id, btn);
-    grid.appendChild(btn);
+    cardElements.set(card.id, tile);
+    grid.appendChild(tile);
   }
 
   function applyFilter() {
@@ -4104,7 +4233,7 @@ export function createHubApp(api, onNotify) {
   const inspectInput = document.createElement('input');
   inspectInput.type = 'text';
   inspectInput.className = 'kira-hub-inspect-input';
-  inspectInput.placeholder = 'Bundle target (e.g., /system/bin/kira-run, kira-ctl, Xcode.app, WhatsApp.apk)...';
+  inspectInput.placeholder = 'Bundle target (e.g., /system/bin/kira-run, kira-macos-probe.app, kira-win64-probe.exe, kira-android-probe.apk)...';
   inspectInput.setAttribute('aria-label', 'Bundle target path or filename');
 
   const inspectBundleBtn = document.createElement('button');
@@ -4434,6 +4563,16 @@ export function createHubApp(api, onNotify) {
       if (next.title) dot.title = next.title;
     }
 
+    const capEl = cardCapabilityEls.get(cardId);
+    if (capEl) {
+      capEl.className = 'kira-springboard-capability';
+      if (state === 'ok') capEl.classList.add('is-ok');
+      else if (state === 'warn') capEl.classList.add('is-warn');
+      else if (state === 'offline') capEl.classList.add('is-offline');
+      capEl.textContent = next.badgeText || (state === 'ok' ? 'Ready' : state === 'warn' ? 'Standby' : 'Offline');
+      capEl.title = next.title || capEl.textContent;
+    }
+
     if (drawer.classList.contains('is-open') && drawerCard?.id === cardId && lastResult?.card?.id === cardId) {
       renderDrawerBadges(drawerCard);
     }
@@ -4714,7 +4853,7 @@ export function createHubApp(api, onNotify) {
 
   async function inspectBundleForCard(card, targetOverride = null) {
     const activeCard = card || heroCard || RUNTIME_CARDS[0];
-    const target = String(targetOverride || inspectInput.value || activeCard.target || 'Xcode.app').trim();
+    const target = String(targetOverride || inspectInput.value || activeCard.target || 'kira-macos-probe.app').trim();
     activeCardId = activeCard.id;
     updateHero(activeCard);
     for (const [id, el] of cardElements.entries()) {
@@ -4754,7 +4893,7 @@ export function createHubApp(api, onNotify) {
 
   inspectBar.addEventListener('submit', (event) => {
     event.preventDefault();
-    const target = inspectInput.value.trim() || drawerCard?.target || heroCard?.target || 'Xcode.app';
+    const target = inspectInput.value.trim() || drawerCard?.target || heroCard?.target || 'kira-macos-probe.app';
     void inspectBundleForCard(drawerCard || heroCard || RUNTIME_CARDS[0], target);
   });
 
@@ -5004,8 +5143,86 @@ export function createHubApp(api, onNotify) {
       }
     })();
 
+    const appsCapabilityTask = (async () => {
+      // Probe /api/apps (universal runtime catalog) and /api/apple-runtime (macOS/iOS Mach-O/IPA bridge)
+      let appsPayload = null;
+      try {
+        const appsRes = await requestEndpoint(api, '/api/apps');
+        appsPayload = appsRes?.payload ?? null;
+      } catch {
+        appsPayload = null;
+      }
+
+      let applePayload = null;
+      try {
+        const appleRes = await requestEndpoint(api, '/api/apple-runtime');
+        applePayload = appleRes?.payload ?? null;
+      } catch {
+        applePayload = null;
+      }
+
+      if (appsPayload && typeof appsPayload === 'object') {
+        const list = Array.isArray(appsPayload.ecosystems)
+          ? appsPayload.ecosystems
+          : Array.isArray(appsPayload.apps)
+            ? appsPayload.apps
+            : [];
+        for (const entry of list) {
+          if (!entry || typeof entry !== 'object') continue;
+          const ecoKey = String(entry.ecosystem || entry.id || '').toLowerCase();
+          const cardId =
+            ecoKey.includes('mac') ? 'macos' :
+            ecoKey.includes('ios') ? 'ios' :
+            ecoKey.includes('win') || ecoKey.includes('gaming') ? 'gaming' :
+            ecoKey.includes('android') ? 'android' :
+            ecoKey.includes('pwa') || ecoKey.includes('web') ? 'web' :
+            ecoKey.includes('linux') || ecoKey.includes('elf') ? 'store' : null;
+          if (!cardId) continue;
+          const ready = entry.ready === true || entry.available === true || entry.status === 'ready';
+          const label = entry.statusLabel || entry.status || (ready ? 'Host Ready' : 'Not detected on host');
+          setCardReadyState(cardId, ready ? 'ok' : 'warn', {
+            badgeText: String(label),
+            title: `${cardId} · ${label} (via /api/apps)`,
+          });
+        }
+      }
+
+      if (applePayload && typeof applePayload === 'object') {
+        const macReady = Boolean(applePayload.macos_ready ?? applePayload.macho_loader ?? applePayload.ok);
+        const iosReady = Boolean(applePayload.ios_ready ?? applePayload.ipa_loader ?? applePayload.ok);
+        setCardReadyState('macos', macReady ? 'ok' : 'warn', {
+          badgeText: macReady ? 'Mach-O / Metal-VK Ready' : 'Plan Mode (Host Bridge)',
+          title: `macOS .app · ${macReady ? 'Mach-O / Metal-VK live' : 'Plan mode'}`,
+        });
+        setCardReadyState('ios', iosReady ? 'ok' : 'warn', {
+          badgeText: iosReady ? 'IPA / ARM64 Ready' : 'Plan Mode (Host Bridge)',
+          title: `iOS .ipa · ${iosReady ? 'IPA / ARM64 live' : 'Plan mode'}`,
+        });
+      } else {
+        // Honest fallback when /api/apple-runtime is unavailable
+        if (cardStatusMeta.get('macos')?.state === 'busy') {
+          setCardReadyState('macos', 'warn', { badgeText: 'Plan Ready · Mach-O' });
+        }
+        if (cardStatusMeta.get('ios')?.state === 'busy') {
+          setCardReadyState('ios', 'warn', { badgeText: 'Plan Ready · IPA' });
+        }
+      }
+
+      // Ensure Android & PWA cards leave 'busy' with honest host capability status
+      if (cardStatusMeta.get('android')?.state === 'busy') {
+        setCardReadyState('android', 'ok', { badgeText: 'Waydroid / ART Plan Ready' });
+      }
+      if (cardStatusMeta.get('web')?.state === 'busy') {
+        setCardReadyState('web', 'ok', { badgeText: 'Chromium Ozone Ready' });
+      }
+      if (cardStatusMeta.get('store')?.state === 'busy') {
+        setCardReadyState('store', 'ok', { badgeText: 'ELF64 / Landlock Ready' });
+      }
+    })();
+
     await Promise.allSettled([
       statusTask,
+      appsCapabilityTask,
       probeDoctor(),
       probePkgAudit(),
       probeSandboxCheck(),

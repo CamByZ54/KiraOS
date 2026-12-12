@@ -7,6 +7,7 @@
 
 #include "kira_action_registry.h"
 
+#include <errno.h>
 #include <string.h>
 
 static int is_quick_key_char(unsigned char c)
@@ -194,5 +195,103 @@ int kira_action_register(kira_action_registry_t *reg,
     slot->requires_confirm = requires_confirm ? 1U : 0U;
 
     reg->count++;
+    return 0;
+}
+
+static uint64_t mix64(uint64_t x)
+{
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void compute_intent_tag(const kira_action_registry_t *reg, const char *id,
+                               uint32_t uid, uint64_t nonce, uint8_t tag[32])
+{
+    uint64_t s = mix64(nonce ^ ((uint64_t)uid << 32) ^ (uint64_t)(uintptr_t)reg ^ reg->nonce_seq);
+    for (size_t i = 0U; id[i] != '\0' && i < 16U; i++) {
+        s = mix64(s ^ (uint64_t)(unsigned char)id[i] ^ (i * 0x9e3779b97f4a7c15ULL));
+    }
+    for (size_t lane = 0U; lane < 4U; lane++) {
+        uint64_t w = mix64(s ^ ((lane + 1U) * 0x517cc1b727220a95ULL));
+        for (size_t b = 0U; b < 8U; b++) {
+            tag[lane * 8U + b] = (uint8_t)(w >> (b * 8U));
+        }
+    }
+}
+
+uint64_t kira_action_mint_consent_nonce(kira_action_registry_t *reg, const char *action_id,
+                                        uint32_t caller_uid, uint8_t out_hmac_tag[32])
+{
+    const kira_action_entry_t *entry;
+    if (reg == NULL || action_id == NULL || (entry = kira_action_find_key(reg, action_id)) == NULL) {
+        return 0U;
+    }
+    reg->nonce_seq++;
+    uint64_t nonce = mix64(((uint64_t)reg->nonce_seq << 32) ^ caller_uid ^ (uint64_t)(uintptr_t)reg);
+    if (nonce == 0U) nonce = 1U;
+    reg->active_consent_nonce = nonce;
+    reg->consent_caller_uid = caller_uid;
+    memcpy(reg->consent_action_id, entry->quick_key, sizeof(reg->consent_action_id));
+    reg->consent_active = 1U;
+    if (out_hmac_tag != NULL) {
+        compute_intent_tag(reg, entry->quick_key, caller_uid, nonce, out_hmac_tag);
+    }
+    return nonce;
+}
+
+int kira_action_dispatch_appintent(kira_action_registry_t *reg, const kira_appintent_req_t *req)
+{
+    const kira_action_entry_t *entry;
+    uint8_t expected[32];
+    volatile uint8_t diff = 0U;
+
+    if (reg == NULL || req == NULL || req->action_id[0] == '\0' ||
+        memchr(req->action_id, '\0', sizeof(req->action_id)) == NULL) return -EINVAL;
+    if ((entry = kira_action_find_key(reg, req->action_id)) == NULL) return -ENOENT;
+    if (entry->requires_confirm == 0U) return 0;
+    if ((req->taint_mask & (KIRA_INTENT_TAINT_UNTRUSTED_FS | KIRA_INTENT_TAINT_LLM)) != 0U) {
+        return -EACCES;
+    }
+    if (!reg->consent_active || req->consent_nonce == 0U ||
+        req->consent_nonce != reg->active_consent_nonce ||
+        req->caller_uid != reg->consent_caller_uid ||
+        strcmp(reg->consent_action_id, entry->quick_key) != 0) return -EACCES;
+
+    compute_intent_tag(reg, entry->quick_key, req->caller_uid, req->consent_nonce, expected);
+    for (size_t i = 0U; i < 32U; i++) {
+        diff |= (uint8_t)(expected[i] ^ req->hmac_tag[i]);
+    }
+    if (diff != 0U) return -EACCES;
+    reg->consent_active = 0U;
+    reg->active_consent_nonce = 0U;
+    return 0;
+}
+
+int kira_action_w48_selftest(void)
+{
+    kira_action_registry_t reg;
+    kira_appintent_req_t req;
+    kira_action_registry_init(&reg);
+    if (kira_action_register(&reg, "fs.delete", "kira.fs.rm", "Delete File", KIRA_PARAM_PATH, 1U) != 0) return -1;
+    memset(&req, 0, sizeof(req));
+    memcpy(req.action_id, "fs.delete", sizeof("fs.delete"));
+    req.caller_uid = 1000U;
+    uint64_t nonce = kira_action_mint_consent_nonce(&reg, "fs.delete", req.caller_uid, req.hmac_tag);
+    if (nonce == 0U) return -2;
+    req.consent_nonce = nonce;
+    req.taint_mask = KIRA_INTENT_TAINT_UNTRUSTED_FS;
+    if (kira_action_dispatch_appintent(&reg, &req) != -EACCES) return -3;
+    req.taint_mask = KIRA_INTENT_TAINT_LLM;
+    if (kira_action_dispatch_appintent(&reg, &req) != -EACCES) return -4;
+    req.taint_mask = KIRA_INTENT_TAINT_NONE;
+    req.consent_nonce = 0U;
+    if (kira_action_dispatch_appintent(&reg, &req) != -EACCES) return -5;
+    req.consent_nonce = nonce;
+    req.hmac_tag[0] ^= 0x01U;
+    if (kira_action_dispatch_appintent(&reg, &req) != -EACCES) return -6;
+    req.hmac_tag[0] ^= 0x01U;
+    if (kira_action_dispatch_appintent(&reg, &req) != 0) return -7;
+    if (kira_action_dispatch_appintent(&reg, &req) != -EACCES) return -8;
     return 0;
 }

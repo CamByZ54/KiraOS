@@ -57,8 +57,27 @@ const KIRA_AUTH_TOKEN_BUF = loadAuthTokenFromFile(process.env.KIRA_AUTH_TOKEN_FI
 const FONTS_DIR = '/usr/share/fonts/opentype/inter';
 
 const HOST = '127.0.0.1';
-const PORT = Number(process.env.KIRA_PORT) || 8787;
+function resolveBridgePort() {
+  const candidates = [
+    process.env.KIRA_BRIDGE_PORT,
+    process.env.PORT,
+    process.env.KIRA_PORT,
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null) continue;
+    const trimmed = String(raw).trim();
+    if (!trimmed) continue;
+    const parsed = Number(trimmed);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return 8787;
+}
+const PORT = resolveBridgePort();
+const KIRA_OS_NAME = 'KiraOS';
 const KIRA_SHELL_VERSION = '0.1.0-alpha';
+const KIRA_OS_RELEASE = `${KIRA_OS_NAME} v${KIRA_SHELL_VERSION}`;
 const SERVER_STARTED_AT = Date.now();
 const MAX_BODY_BYTES = 4096;
 const MAX_AI_SOCKET_BYTES = 1024 * 1024;
@@ -927,10 +946,15 @@ async function handleApiHealth(res) {
   const aiSocketPath = liveSocket || AI_SOCKET_CANDIDATES[0] || '/run/kira-ipc.sock';
   sendJson(res, 200, {
     ok: true,
+    os: KIRA_OS_NAME,
+    release: KIRA_OS_RELEASE,
+    product: KIRA_OS_RELEASE,
     version: KIRA_SHELL_VERSION,
+    port: PORT,
     uptimeMs: Date.now() - SERVER_STARTED_AT,
     aiSocketPath,
     aiSocketReady: Boolean(liveSocket),
+    timestamp: new Date().toISOString(),
   });
 }
 
@@ -1009,8 +1033,16 @@ async function handleApiStatus(res) {
       }
     : {};
 
+  if (!parsed.kernel) {
+    parsed.kernel = `${os.type()} ${os.release()}`;
+  }
+
   sendJson(res, ok ? 200 : 500, {
     ok,
+    os: KIRA_OS_NAME,
+    release: KIRA_OS_RELEASE,
+    product: KIRA_OS_RELEASE,
+    version: (nativeJson && nativeJson.version) || KIRA_SHELL_VERSION,
     ...parsed,
     ...nativeFields,
     json_native: jsonNative,

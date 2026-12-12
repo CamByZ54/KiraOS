@@ -4670,6 +4670,38 @@ else
   fail "Check 105b: Wave 48 Team 1 live selftest or 4 MiB ELF cap failed (init_rc=${W48_T1_INIT_RC} ctl_rc=${W48_T1_CTL_RC} pkg_rc=${W48_T1_PKG_RC} bytes=${W48_T1_TOTAL_BYTES})"
 fi
 
+# Check 106a: Wave 48 Team 2 live nm symbols in kira-compositor (N215 AppIntent + SDF kerning) & zero-gimmick app_gaming.js
+W48_T2_NM_POOL="$(nm "$ROOT_DIR/build/kira-compositor" 2>/dev/null || true)"
+W48_T2_SYM_HITS=0
+for _sym in "kira_sdf_w48_selftest" "kira_action_w48_selftest" "kira_action_dispatch_appintent" "kira_action_mint_consent_nonce"; do
+  if printf '%s\n' "$W48_T2_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+    W48_T2_SYM_HITS=$((W48_T2_SYM_HITS + 1))
+  fi
+done
+W48_T2_GIMMICK_HITS="$(grep -iEc '(cyberpunk|gta|vice.*leonida|elden.?ring|hades2)' "$ROOT_DIR/shell/public/js/app_gaming.js" 2>/dev/null || true)"
+W48_T2_GIMMICK_HITS="${W48_T2_GIMMICK_HITS:-0}"
+if [[ "$W48_T2_SYM_HITS" -eq 4 && "$W48_T2_GIMMICK_HITS" -eq 0 ]]; then
+  pass "Check 106a: Wave 48 Team 2 symbols verified (4/4 live nm syms in kira-compositor) & zero gimmicks in app_gaming.js"
+else
+  fail "Check 106a: Wave 48 Team 2 symbol or zero-gimmick guard failed (syms=${W48_T2_SYM_HITS}/4 gimmicks=${W48_T2_GIMMICK_HITS})"
+fi
+
+# Check 106b: Live kira-compositor --w45-selftest (RFC-W48-T2 PASS) & kira-compositor .bss <= 52000 B
+W48_T2_COMP_RC=0
+W48_T2_COMP_OUT="$("$ROOT_DIR/build/kira-compositor" --w45-selftest 2>&1)" || W48_T2_COMP_RC=$?
+W48_T2_BSS_HEX="$(readelf -SW "$ROOT_DIR/build/kira-compositor" 2>/dev/null | awk '$2 == ".bss" { print $6; exit }' || true)"
+W48_T2_BSS_BYTES=-1
+if [[ -n "$W48_T2_BSS_HEX" && "$W48_T2_BSS_HEX" =~ ^[0-9a-fA-F]+$ ]]; then
+  W48_T2_BSS_BYTES=$((16#$W48_T2_BSS_HEX))
+fi
+if [[ "$W48_T2_COMP_RC" -eq 0 ]] \
+  && printf '%s\n' "$W48_T2_COMP_OUT" | grep -qE 'RFC-W48-T2.*PASS' \
+  && [[ "$W48_T2_BSS_BYTES" -ge 0 && "$W48_T2_BSS_BYTES" -le 52000 ]]; then
+  pass "Check 106b: Live kira-compositor --w45-selftest PASS (RFC-W48-T2) & .bss ${W48_T2_BSS_BYTES} B <= 52000 B"
+else
+  fail "Check 106b: Wave 48 Team 2 live selftest or .bss cap failed (rc=${W48_T2_COMP_RC} bss=${W48_T2_BSS_BYTES}B)"
+fi
+
 # Summary
 # ------------------------------------------------------------------------------
 echo ""

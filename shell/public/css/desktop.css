@@ -9499,3 +9499,261 @@ body,
   transition: none !important;
 }
 /* === KIRA_T2_SEQUOIA_DESKTOP_END === */
+
+
+/* === KIRA_W48_T2_4_HIDPI_GLASS_DESKTOP_START (v0.1.0-alpha) === */
+/* ============================================================================
+ * 35. Wave 48 T2-4: 1920x1080 HiDPI Aluminium-OS + macOS/iOS Gaussian Glass
+ *     - Unified backdrop-filter: blur(28px) saturate(185%)
+ *     - Crisp 1px specular top-rim highlight across Menu Bar, Spotlight,
+ *       Windows, Control Center, Dynamic Island, Telemetry Pill & Dock
+ *     - Inter OpenType features ('cv02', 'cv03', 'cv04', 'cv11')
+ *     - Zero viewport overflow/clipping between 32px Menu Bar & 76px Dock
+ * ========================================================================== */
+
+html,
+body,
+#desktop,
+.kira-desktop,
+#topbar,
+.kira-topbar,
+#spotlight-bar,
+.kira-spotlight-bar,
+.kira-window,
+#control-center,
+.kira-control-center,
+#dock-wrap,
+#dock,
+.kira-dock,
+#w42-desktop-telemetry-pill {
+  font-family: var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif);
+  font-feature-settings: var(--kira-font-features, 'cv02', 'cv03', 'cv04', 'cv11');
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Zero viewport overflow/clipping across 1920x1080 HiDPI */
+html,
+body {
+  width: 100vw;
+  height: 100vh;
+  max-width: 100vw;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+#desktop,
+.kira-desktop {
+  width: 100vw;
+  height: 100vh;
+  max-width: 100vw;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+/* Strict 32px Menu Bar with Gaussian Glass & 1px Specular Top-Rim */
+#desktop #topbar,
+#desktop #topbar.kira-topbar,
+#desktop .kira-topbar,
+.kira-desktop .kira-topbar {
+  height: var(--menubar-height, 32px);
+  min-height: var(--menubar-height, 32px);
+  max-height: var(--menubar-height, 32px);
+  padding: 0 16px;
+  backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  -webkit-backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  border-bottom: 1px solid var(--kira-glass-border, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    var(--kira-specular-rim-top, inset 0 1px 0 rgba(255, 255, 255, 0.26)),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+/* Strict Window Layer Bounded Between 32px Menu Bar and 76px Dock */
+#window-layer,
+.window-layer,
+.kira-window-layer {
+  inset: var(--menubar-height, 32px) 0 var(--dock-clearance, 76px) 0;
+  overflow: hidden;
+}
+
+.kira-window.maximized {
+  top: 6px !important;
+  left: 10px !important;
+  width: calc(100vw - 20px) !important;
+  height: calc(100vh - var(--menubar-height, 32px) - var(--dock-clearance, 76px) - 12px) !important;
+}
+
+/* Strict 76px Bottom Dock Footprint (64px Dock + 12px Bottom Margin) */
+#dock-wrap,
+.kira-dock-wrap {
+  bottom: var(--dock-margin, 12px);
+  max-height: var(--dock-height, 64px);
+  max-width: calc(100vw - 32px);
+}
+
+#dock,
+#dock-wrap #dock,
+#desktop .kira-dock,
+.kira-desktop .kira-dock {
+  height: var(--dock-height, 64px);
+  max-height: var(--dock-height, 64px);
+  padding: 8px 14px;
+  backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  -webkit-backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  border: 1px solid var(--kira-glass-border, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    var(--kira-glass-specular-rim, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.06)),
+    0 22px 54px rgba(0, 0, 0, 0.52),
+    0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+/* Spotlight Search Bar: Clear Glass Contrast & Crisp 1px Specular Rim */
+#spotlight-bar {
+  top: calc(var(--menubar-height, 32px) + 16px);
+  max-width: min(640px, calc(100vw - 48px));
+}
+
+#desktop #spotlight-bar > form,
+#desktop .kira-spotlight-bar > form,
+.spotlight-shell,
+.kira-spotlight-form {
+  background: var(--kira-glass-specular), var(--kira-spotlight-bg, rgba(14, 18, 30, 0.72));
+  backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  -webkit-backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  border: 1px solid var(--kira-spotlight-border, rgba(255, 255, 255, 0.18));
+  box-shadow:
+    var(--kira-glass-specular-rim, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.06)),
+    0 18px 46px rgba(0, 0, 0, 0.48),
+    0 4px 12px rgba(0, 0, 0, 0.30);
+}
+
+#desktop #spotlight-bar:focus-within > form,
+#desktop .kira-spotlight-bar:focus-within > form {
+  background: var(--kira-glass-specular), var(--kira-spotlight-bg-focus, rgba(18, 23, 38, 0.84));
+  border-color: var(--kira-spotlight-border-focus, rgba(124, 140, 255, 0.56));
+  box-shadow:
+    var(--kira-specular-rim-top, inset 0 1px 0 rgba(255, 255, 255, 0.28)),
+    0 0 0 3px rgba(124, 140, 255, 0.18),
+    0 24px 56px rgba(0, 0, 0, 0.56);
+}
+
+#spotlight-input,
+.spotlight-input,
+#desktop .kira-spotlight-input {
+  color: var(--kira-spotlight-fg, rgba(248, 250, 252, 0.96));
+  font-feature-settings: var(--kira-font-features, 'cv02', 'cv03', 'cv04', 'cv11');
+}
+
+#spotlight-input::placeholder,
+.spotlight-input::placeholder,
+#desktop .kira-spotlight-input::placeholder {
+  color: var(--kira-spotlight-placeholder, rgba(226, 232, 240, 0.78));
+  opacity: 1;
+}
+
+/* Unified Gaussian Glass & 1px Specular Rim on Windows, Island & Control Center */
+.kira-window,
+#control-center,
+.kira-control-center,
+#dynamic-island,
+.kira-dynamic-island {
+  backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  -webkit-backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+}
+
+.kira-window {
+  box-shadow:
+    var(--kira-glass-specular-rim, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.06)),
+    0 24px 64px rgba(0, 0, 0, 0.54),
+    0 6px 20px rgba(0, 0, 0, 0.34);
+}
+
+/* Clean Live-Updatable Desktop Telemetry Pill Above 76px Dock */
+#w42-desktop-telemetry-pill,
+.kira-desktop-telemetry-pill {
+  position: fixed;
+  right: 18px;
+  bottom: calc(var(--dock-clearance, 76px) + 10px);
+  z-index: calc(var(--z-dock, 600) - 20);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--kira-glass-specular), rgba(14, 18, 30, 0.68);
+  backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  -webkit-backdrop-filter: var(--kira-glass-blur, blur(28px) saturate(185%));
+  border: 1px solid var(--kira-glass-border, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    var(--kira-glass-specular-rim, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.06)),
+    0 12px 28px rgba(0, 0, 0, 0.42);
+  color: var(--text-primary, rgba(248, 250, 252, 0.94));
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: var(--kira-font-features, 'cv02', 'cv03', 'cv04', 'cv11'), 'tnum' 1;
+  white-space: nowrap;
+  pointer-events: auto;
+  user-select: none;
+}
+
+#w42-desktop-telemetry-pill[hidden] {
+  display: none;
+}
+
+#w42-desktop-telemetry-pill .w42-pill-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-primary, #f8fafc);
+}
+
+#w42-desktop-telemetry-pill .w42-pill-sep {
+  opacity: 0.48;
+}
+
+#w42-desktop-telemetry-pill .w42-pill-item {
+  color: var(--text-secondary, rgba(226, 232, 240, 0.84));
+}
+
+#w42-desktop-telemetry-pill .w42-pill-item.is-accent {
+  color: var(--status-healthy, #34d399);
+  font-weight: 600;
+}
+
+:root[data-theme="daylight"] #w42-desktop-telemetry-pill,
+:root[data-theme="daylight"] .kira-desktop-telemetry-pill {
+  background: var(--kira-glass-specular), rgba(255, 255, 255, 0.78);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #14161c;
+}
+
+/* 1920x1080 HiDPI Strict Lock (prevents earlier 36px/82px drift) */
+@media (min-width: 1920px) {
+  #desktop #topbar,
+  #desktop #topbar.kira-topbar,
+  #desktop .kira-topbar,
+  .kira-desktop .kira-topbar {
+    height: var(--menubar-height, 32px);
+    min-height: var(--menubar-height, 32px);
+    max-height: var(--menubar-height, 32px);
+    padding-inline: 18px;
+  }
+
+  #window-layer,
+  .window-layer,
+  .kira-window-layer {
+    inset: var(--menubar-height, 32px) 0 var(--dock-clearance, 76px) 0;
+  }
+
+  #dock-wrap,
+  .kira-dock-wrap {
+    bottom: var(--dock-margin, 12px);
+  }
+}
+/* === KIRA_W48_T2_4_HIDPI_GLASS_DESKTOP_END === */

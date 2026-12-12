@@ -3059,19 +3059,24 @@ const CHROME_STYLES = `
 
 .kira-dock-item {
   --dock-scale: 1;
+  --dock-tip-shift: 0px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border: none;
   background: transparent;
   padding: 0;
-  margin: 0 calc((var(--dock-scale, 1) - 1) * 11px);
+  margin: 0 calc((var(--dock-scale, 1) - 1) * 12px);
   cursor: pointer;
   outline: none;
   transform-origin: bottom center;
-  transition: margin 0.12s cubic-bezier(0.22, 1, 0.36, 1), transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: margin 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.kira-dock.is-tracking .kira-dock-item {
+  transition: margin 0.09s cubic-bezier(0.22, 1, 0.36, 1), transform 0.09s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .kira-dock-item:active .kira-dock-squircle {
@@ -3087,11 +3092,31 @@ const CHROME_STYLES = `
   justify-content: center;
   color: #ffffff;
   transform-origin: bottom center;
-  transform: translateY(calc((var(--dock-scale, 1) - 1) * -20px)) scale(var(--dock-scale, 1));
-  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s ease;
-  box-shadow: 0 8px 18px rgba(2, 6, 23, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.32);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  transform: translateY(calc((var(--dock-scale, 1) - 1) * -22px)) scale(var(--dock-scale, 1));
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease, filter 0.14s ease;
+  box-shadow: 0 8px 18px rgba(2, 6, 23, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   will-change: transform;
+}
+
+.kira-dock.is-tracking .kira-dock-squircle {
+  transition: transform 0.09s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s ease, filter 0.12s ease;
+}
+
+.kira-dock-item:hover .kira-dock-squircle,
+.kira-dock-item:focus-visible .kira-dock-squircle {
+  box-shadow: 0 14px 28px rgba(2, 6, 23, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.42);
+}
+
+.kira-dock-item.is-launching .kira-dock-squircle {
+  animation: kiraDockBounce 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes kiraDockBounce {
+  0% { transform: translateY(calc((var(--dock-scale, 1) - 1) * -22px)) scale(var(--dock-scale, 1)); }
+  40% { transform: translateY(calc((var(--dock-scale, 1) - 1) * -22px - 14px)) scale(calc(var(--dock-scale, 1) * 1.04)); }
+  75% { transform: translateY(calc((var(--dock-scale, 1) - 1) * -22px + 2px)) scale(calc(var(--dock-scale, 1) * 0.98)); }
+  100% { transform: translateY(calc((var(--dock-scale, 1) - 1) * -22px)) scale(var(--dock-scale, 1)); }
 }
 
 .kira-dock-divider {
@@ -3400,52 +3425,61 @@ const CHROME_STYLES = `
 
 .kira-dock-tooltip {
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 14px + (var(--dock-scale, 1) - 1) * 26px);
   left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  padding: 4px 9px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  transform: translateX(calc(-50% + var(--dock-tip-shift, 0px))) translateY(4px);
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: rgba(10, 15, 28, 0.94);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   white-space: nowrap;
+  max-width: min(220px, calc(100vw - 24px));
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.14s ease, transform 0.14s ease;
-  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.45);
+  z-index: 940;
+  transition: opacity 0.15s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 10px 24px rgba(2, 6, 23, 0.56);
 }
 
 .kira-dock-item:hover .kira-dock-tooltip,
 .kira-dock-item:focus-visible .kira-dock-tooltip {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateX(calc(-50% + var(--dock-tip-shift, 0px))) translateY(0);
 }
 
 .kira-dock-dot {
-  width: 4.5px;
-  height: 4.5px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.28);
   opacity: 0;
-  transform: scale(0.45);
-  transition: opacity 0.18s ease, transform 0.18s ease, width 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  transform: scale(0.4);
+  flex-shrink: 0;
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, box-shadow 0.2s ease;
 }
 
 .kira-dock-item.is-open .kira-dock-dot {
   opacity: 1;
   transform: scale(1);
-  background: rgba(248, 250, 252, 0.92);
-  box-shadow: 0 0 6px rgba(125, 211, 252, 0.85);
+  background: rgba(248, 250, 252, 0.96);
+  box-shadow: 0 0 6px rgba(186, 230, 253, 0.9), 0 0 1px rgba(255, 255, 255, 0.95);
 }
 
 .kira-dock-item.is-focused .kira-dock-dot {
   opacity: 1;
-  width: 11px;
+  width: 14px;
+  height: 4.5px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.95);
+  background: linear-gradient(90deg, #7dd3fc, #ffffff, #7dd3fc);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.95), 0 0 2px rgba(255, 255, 255, 0.9);
 }
 
 /* ── Top-Right Glass Notification Toasts (kira:notify) ──────────────────── */
@@ -5210,7 +5244,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
   );
 
   topbar.innerHTML = `
-    <div class="kira-topbar-left">
+    <div id="topbar-left" class="kira-topbar-left">
       <button type="button" class="kira-brand-btn" data-menu-app="hub" title="KiraOS ${KIRA_VERSION}" aria-label="KiraOS">
         ${kiraDiamondLogoSvg()}
       </button>
@@ -5238,12 +5272,12 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
       </button>
     </div>
 
-    <div class="kira-topbar-center">
+    <div id="topbar-center" class="kira-topbar-center">
       <span class="kira-clock" data-kira-clock>${escapeHtml(formatClock())}</span>
       <span class="kira-version-badge" data-topbar-version>${KIRA_VERSION}</span>
     </div>
 
-    <div class="kira-topbar-right">
+    <div id="topbar-right" class="kira-topbar-right">
       <button type="button" id="topbar-spatial-toggle" class="kira-spatial-chip${state.spatialStrip ? ' is-active' : ''}" data-spatial-strip-toggle aria-pressed="${state.spatialStrip ? 'true' : 'false'}" aria-label="Toggle Scrollable Spatial Strip mode" title="Window Layout Mode · Click to switch Float ↔ Spatial Strip">
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
           <rect x="1.5" y="2.5" width="4.5" height="11" rx="1"/>
@@ -5259,7 +5293,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
         <span class="kira-watchdog-dot" aria-hidden="true"></span>
         <span class="kira-watchdog-label" data-watchdog-label>WM · Probing</span>
       </button>
-      <button type="button" class="kira-status-chip" data-status="wifi" title="Wi-Fi · Connected" aria-label="Wi-Fi">
+      <button type="button" class="kira-status-chip" data-status="wifi" title="KiraNet Wi-Fi · Connected" aria-label="KiraNet Wi-Fi">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
           <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
@@ -5269,6 +5303,13 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
       <button type="button" class="kira-status-chip" data-status="bluetooth" title="Bluetooth · Ready" aria-label="Bluetooth">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m7 7 10 10-5 5V2l5 5L7 17"/>
+        </svg>
+      </button>
+      <button type="button" class="kira-status-chip" data-status="audio" title="Audio · ${state.volume}% (Click to mute/unmute)" aria-label="Audio Volume">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
         </svg>
       </button>
       <span id="kira-privacy-dot" class="kira-privacy-dot is-hidden" data-privacy-mask="0" data-privacy-state="idle" role="status" aria-live="polite" aria-hidden="true" aria-label="Privacy indicator: idle" title="Privacy Indicator · Idle"></span>
@@ -5469,7 +5510,9 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
     const telemetryParts = [];
     if (state.cpus != null) telemetryParts.push(`${state.cpus} vCPU`);
     if (state.ramGib != null) telemetryParts.push(`${state.ramGib} GiB`);
-    const telemetryText = telemetryParts.length > 0 ? telemetryParts.join(' · ') : `KiraOS ${state.version || KIRA_VERSION}`;
+    const telemetryText = telemetryParts.length > 0
+      ? telemetryParts.join(' · ')
+      : `KiraOS ${state.version || KIRA_VERSION} · Offline Fallback`;
 
     dynamicIsland.classList.toggle('is-mic-live', micLive);
     dynamicIsland.classList.toggle('is-warn', healthLevel === 'warn' || state.wxClean === false);
@@ -7425,7 +7468,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
           </svg>
         </span>
         <span class="kira-cc-tile-title">Wi-Fi</span>
-        <span class="kira-cc-tile-sub" data-tile-sub="wifi">Local Bridge</span>
+        <span class="kira-cc-tile-sub" data-tile-sub="wifi">KiraNet 6E</span>
       </button>
 
       <button type="button" class="kira-cc-tile is-active" data-tile="bluetooth" aria-pressed="true">
@@ -7573,7 +7616,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
 
     <div class="kira-cc-w28-card" data-cc-w28>
       <div class="kira-cc-w28-head">
-        <span class="kira-cc-w28-title">PipeWire Quantum (L2)</span>
+        <span class="kira-cc-w28-title">PipeWire Adaptive Quantum</span>
         <span class="kira-cc-quantum-irq" data-cc-quantum-irq role="status" aria-live="polite" title="Live PipeWire audio IRQ rate">IRQ ${escapeHtml(state.pipewireIrqRate)}</span>
       </div>
       <div class="kira-cc-quantum-seg" role="group" aria-label="PipeWire Adaptive Quantum">
@@ -7667,6 +7710,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
   const watchdogLabelEl = topbar.querySelector('[data-watchdog-label]');
   const wifiStatusChip = topbar.querySelector('[data-status="wifi"]');
   const btStatusChip = topbar.querySelector('[data-status="bluetooth"]');
+  const audioStatusChip = topbar.querySelector('[data-status="audio"]');
   const topbarVersionEl = topbar.querySelector('[data-topbar-version]');
   const topbarBatteryChip = topbar.querySelector('[data-status="battery"]');
   const ccVersionEl = controlCenter.querySelector('[data-cc-version]');
@@ -8191,7 +8235,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
 
   // Wire Control Center bento tiles
   const tileSubLabels = {
-    wifi: ['Off', 'Local Bridge'],
+    wifi: ['Off', 'KiraNet 6E'],
     bluetooth: ['Off', 'Standby'],
     kiradrop: ['Off', 'Contacts Only'],
     focus: ['Off', 'Do Not Disturb'],
@@ -8203,7 +8247,18 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
 
   function syncTopbarStatusIcons() {
     wifiStatusChip?.classList.toggle('is-off', !state.wifi);
+    if (wifiStatusChip) {
+      wifiStatusChip.title = state.wifi ? 'KiraNet Wi-Fi · Connected' : 'KiraNet Wi-Fi · Off';
+    }
     btStatusChip?.classList.toggle('is-off', !state.bluetooth);
+    if (audioStatusChip) {
+      const isMuted = Boolean(state.muted || state.volume === 0);
+      audioStatusChip.classList.toggle('is-off', isMuted);
+      audioStatusChip.setAttribute('aria-pressed', String(isMuted));
+      audioStatusChip.title = isMuted
+        ? 'Audio · Muted (Click to unmute)'
+        : `Audio · ${state.volume}% (Click to mute)`;
+    }
     document.documentElement.dataset.kiradrop = state.kiradrop ? 'contacts' : 'off';
     document.documentElement.dataset.focus = state.focus ? 'dnd' : 'off';
     document.documentElement.dataset.truetone = state.truetone ? 'on' : 'off';
@@ -8269,7 +8324,7 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
     if (val > 0) state.lastVolumeBeforeMute = val;
     syncVolumeSliderFill(val);
     if (volumeVal) volumeVal.textContent = val === 0 ? 'Muted' : `${val}%`;
-    updateDynamicIsland();
+    syncTopbarStatusIcons();
     window.dispatchEvent(new CustomEvent('kira:setting-change', { detail: { key: 'volume', value: val } }));
   });
 
@@ -8326,6 +8381,20 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
   });
   btStatusChip?.addEventListener('click', () => {
     controlCenter.querySelector('[data-tile="bluetooth"]')?.click();
+  });
+  audioStatusChip?.addEventListener('click', (e) => {
+    if (e.shiftKey) {
+      toggleControlCenter();
+      return;
+    }
+    if (state.muted || state.volume === 0) {
+      const restored = Math.max(10, Number(state.lastVolumeBeforeMute) || 78);
+      setVolumeLevel(restored);
+    } else {
+      state.lastVolumeBeforeMute = state.volume;
+      setVolumeLevel(0);
+    }
+    syncTopbarStatusIcons();
   });
   topbarBatteryChip?.addEventListener('click', () => {
     toggleControlCenter();
@@ -9113,18 +9182,44 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
 
   const dockButtons = new Map();
   const dockItemEls = Array.from(dock.querySelectorAll('[data-dock-app]'));
+  function clampDockTooltip(btn) {
+    if (!btn || typeof window === 'undefined') return;
+    const tip = btn.querySelector('.kira-dock-tooltip');
+    if (!tip) return;
+    btn.style.setProperty('--dock-tip-shift', '0px');
+    const tipRect = tip.getBoundingClientRect();
+    if (!tipRect || tipRect.width === 0) return;
+    const edgeMargin = 12;
+    const viewportW = window.innerWidth || 1920;
+    let shift = 0;
+    if (tipRect.left < edgeMargin) {
+      shift = edgeMargin - tipRect.left;
+    } else if (tipRect.right > viewportW - edgeMargin) {
+      shift = (viewportW - edgeMargin) - tipRect.right;
+    }
+    btn.style.setProperty('--dock-tip-shift', `${Math.round(shift)}px`);
+  }
+
   dockItemEls.forEach((btn) => {
     const id = btn.getAttribute('data-dock-app');
     dockButtons.set(id, btn);
+    btn.addEventListener('mouseenter', () => clampDockTooltip(btn));
+    btn.addEventListener('focus', () => clampDockTooltip(btn));
     btn.addEventListener('click', () => {
+      if (!prefersReducedMotion()) {
+        btn.classList.remove('is-launching');
+        void btn.offsetWidth;
+        btn.classList.add('is-launching');
+        window.setTimeout(() => btn.classList.remove('is-launching'), 440);
+      }
       launchApp(id, { wm, apps, toggleControlCenter, focusSpotlight });
       window.requestAnimationFrame(syncDock);
     });
   });
 
-  // macOS Dock Parabolic Magnification (--dock-scale: 1.0 -> 1.38, disabled under prefers-reduced-motion)
-  const DOCK_MAG_RADIUS = 132;
-  const DOCK_MAG_MAX_ADD = 0.38;
+  // macOS Dock Spring Cosine-Bell Magnification (--dock-scale: 1.0 -> 1.42, disabled under prefers-reduced-motion)
+  const DOCK_MAG_RADIUS = 148;
+  const DOCK_MAG_MAX_ADD = 0.42;
   let dockMagRaf = null;
   let dockPointerX = null;
 
@@ -9139,8 +9234,10 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
       dockMagRaf = null;
     }
     dockPointerX = null;
+    dock.classList.remove('is-tracking');
     for (const btn of dockItemEls) {
       btn.style.setProperty('--dock-scale', '1');
+      btn.style.setProperty('--dock-tip-shift', '0px');
     }
   }
 
@@ -9150,6 +9247,9 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
       resetDockMagnification();
       return;
     }
+    dock.classList.add('is-tracking');
+    let closestBtn = null;
+    let closestDist = Infinity;
     for (const btn of dockItemEls) {
       const rect = btn.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
@@ -9157,10 +9257,16 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
       let scale = 1;
       if (dist < DOCK_MAG_RADIUS) {
         const t = dist / DOCK_MAG_RADIUS;
-        scale = 1 + DOCK_MAG_MAX_ADD * (1 - t * t);
+        const bell = 0.5 * (1 + Math.cos(Math.PI * t));
+        scale = 1 + DOCK_MAG_MAX_ADD * bell;
+      }
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestBtn = btn;
       }
       btn.style.setProperty('--dock-scale', scale.toFixed(4));
     }
+    if (closestBtn) clampDockTooltip(closestBtn);
   }
 
   const onDockMouseMove = (e) => {
@@ -9293,6 +9399,37 @@ export function initChrome({ wm, api, apps, initialData, containers } = {}) {
     } else if (detail.key === 'glassGuard') {
       const normalized = normalizeGlassGuardMode(detail.value);
       if (normalized !== state.glassGuard) setGlassGuardMode(normalized, { sync: false, notify: false, emit: false });
+    } else if (detail.source === 'w42') {
+      if (detail.key === 'brightness' && Number.isFinite(Number(detail.value))) {
+        applyBrightness(Number(detail.value));
+        syncBrightnessSliderFill(state.brightness);
+        if (brightnessSlider) brightnessSlider.value = String(state.brightness);
+        if (brightnessVal) brightnessVal.textContent = `${state.brightness}%`;
+      } else if (detail.key === 'volume' && Number.isFinite(Number(detail.value))) {
+        const v = Math.max(0, Math.min(100, Math.round(Number(detail.value))));
+        state.volume = v;
+        state.muted = v === 0;
+        if (v > 0) state.lastVolumeBeforeMute = v;
+        syncVolumeSliderFill(v);
+        if (volumeSlider) volumeSlider.value = String(v);
+        if (volumeVal) volumeVal.textContent = v === 0 ? 'Muted' : `${v}%`;
+        syncTopbarStatusIcons();
+      } else if (
+        (detail.key === 'wifi' || detail.key === 'bluetooth' || detail.key === 'gamemode' || detail.key === 'focus') &&
+        typeof detail.value === 'boolean'
+      ) {
+        state[detail.key] = detail.value;
+        const tileBtn = controlCenter.querySelector(`[data-tile="${detail.key}"]`);
+        if (tileBtn) {
+          tileBtn.classList.toggle('is-active', detail.value);
+          tileBtn.setAttribute('aria-pressed', String(detail.value));
+          const sub = tileBtn.querySelector(`[data-tile-sub="${detail.key}"]`);
+          if (sub && tileSubLabels[detail.key]) {
+            sub.textContent = tileSubLabels[detail.key][detail.value ? 1 : 0];
+          }
+        }
+        syncTopbarStatusIcons();
+      }
     }
   };
   window.addEventListener('kira:setting-change', onExternalSettingChange);

@@ -3,9 +3,10 @@
  * Pure ES module managing floating windows on #window-layer.
  */
 
+const MENU_BAR_MIN_SAFE_TOP = 36;
 const TOPBAR_SAFE_TOP = 44;
 const TOPBAR_HEIGHT = TOPBAR_SAFE_TOP;
-const DOCK_MIN_SAFE_BOTTOM = 92;
+const DOCK_MIN_SAFE_BOTTOM = 84;
 const DOCK_SAFE_BOTTOM = 108;
 const DOCK_HEIGHT = DOCK_SAFE_BOTTOM;
 const GRID_GAP = 12;
@@ -101,7 +102,7 @@ export class KiraWM {
   constructor(layerOrSelector = '#window-layer', options = {}) {
     this._layerTarget = layerOrSelector;
     this.topbarHeight = Math.max(
-      TOPBAR_SAFE_TOP,
+      MENU_BAR_MIN_SAFE_TOP,
       Number(options.topbarHeight ?? TOPBAR_HEIGHT) || TOPBAR_HEIGHT,
     );
     this.dockSafeBottom = Math.max(
@@ -197,16 +198,22 @@ export class KiraWM {
    * @returns {{ x: number, y: number, w: number, h: number }}
    */
   getWorkarea() {
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1920;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 1080;
-    const topSafe = Math.max(TOPBAR_SAFE_TOP, this.topbarHeight ?? TOPBAR_HEIGHT);
+    const vw = (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0)
+      ? window.innerWidth
+      : 1920;
+    const vh = (typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0)
+      ? window.innerHeight
+      : 1080;
+    const topSafe = Math.max(MENU_BAR_MIN_SAFE_TOP, this.topbarHeight ?? TOPBAR_HEIGHT);
     const bottomSafe = Math.max(DOCK_MIN_SAFE_BOTTOM, this.dockSafeBottom ?? this.dockHeight ?? DOCK_SAFE_BOTTOM);
     const leftSafe = this._stageManagerActive ? STAGE_RAIL_SAFE_LEFT : 0;
+    const maxUsableW = Math.max(240, vw - leftSafe);
+    const maxUsableH = Math.max(120, vh - topSafe - bottomSafe);
     return {
       x: leftSafe,
       y: topSafe,
-      w: Math.max(MIN_WIDTH, vw - leftSafe),
-      h: Math.max(MIN_HEIGHT, vh - topSafe - bottomSafe),
+      w: maxUsableW,
+      h: maxUsableH,
     };
   }
 
@@ -231,7 +238,10 @@ export class KiraWM {
   open(id, opts = {}) {
     if (this.windows.has(id)) {
       const existing = this.windows.get(id);
-      if (!existing.maximized && !existing.snapped) {
+      if (existing.maximized) {
+        existing.rect = this._clampRect(this.getWorkarea());
+        this._applyRect(existing.el, existing.rect);
+      } else if (!existing.snapped) {
         existing.rect = this._clampRect(existing.rect);
         this._applyRect(existing.el, existing.rect);
       }
@@ -674,10 +684,8 @@ export class KiraWM {
         h: record.rect.h,
       });
 
-      record.rect.x = clamped.x;
-      record.rect.y = clamped.y;
-      el.style.left = `${clamped.x}px`;
-      el.style.top = `${clamped.y}px`;
+      record.rect = clamped;
+      this._applyRect(el, clamped);
     });
 
     const endDrag = (e) => {
@@ -685,6 +693,10 @@ export class KiraWM {
       dragging = false;
       pendingRestore = false;
       el.classList.remove('dragging');
+      if (!record.maximized && !record.snapped) {
+        record.rect = this._clampRect(record.rect);
+        this._applyRect(el, record.rect);
+      }
       try {
         if (titlebar.hasPointerCapture(pointerId)) {
           titlebar.releasePointerCapture(pointerId);
@@ -759,14 +771,14 @@ export class KiraWM {
       const nextW = Math.round(Math.max(MIN_WIDTH, Math.min(maxW, startW + dx)));
       const nextH = Math.round(Math.max(MIN_HEIGHT, Math.min(maxH, startH + dy)));
 
-      record.rect.x = safeX;
-      record.rect.y = safeY;
-      record.rect.w = nextW;
-      record.rect.h = nextH;
-      el.style.left = `${safeX}px`;
-      el.style.top = `${safeY}px`;
-      el.style.width = `${nextW}px`;
-      el.style.height = `${nextH}px`;
+      const clamped = this._clampRect({
+        x: safeX,
+        y: safeY,
+        w: nextW,
+        h: nextH,
+      });
+      record.rect = clamped;
+      this._applyRect(el, clamped);
     });
 
     const endResize = (e) => {
@@ -974,7 +986,11 @@ export class KiraWM {
       record.maximized = true;
       record.el.classList.remove('snapped', 'is-snapped', 'snapped-left', 'snapped-right', 'snapped-grid', 'snapped-layout');
       record.el.classList.add('maximized');
-      record.rect = this.getWorkarea();
+      record.rect = this._clampRect(this.getWorkarea());
+      if (record.btnMax) {
+        record.btnMax.title = 'Restore';
+        record.btnMax.setAttribute('aria-label', `Restore ${record.title}`);
+      }
       this._animateSnapTransition(record);
       this._applyRect(record.el, record.rect);
     } else {
@@ -983,6 +999,12 @@ export class KiraWM {
       if (record.prevRect) {
         record.rect = this._clampRect(record.prevRect);
         record.prevRect = null;
+      } else {
+        record.rect = this._clampRect(record.rect);
+      }
+      if (record.btnMax) {
+        record.btnMax.title = 'Zoom / Maximize';
+        record.btnMax.setAttribute('aria-label', `Zoom ${record.title}`);
       }
       this._animateSnapTransition(record);
       this._applyRect(record.el, record.rect);
@@ -1055,7 +1077,7 @@ export class KiraWM {
     record.el.classList.remove('maximized', 'snapped-left', 'snapped-right', 'snapped-grid', 'snapped-layout');
     record.el.classList.add('snapped', 'is-snapped', `snapped-${normalizedSide}`);
 
-    record.rect = this._computeSnapRect(normalizedSide, workarea);
+    record.rect = this._clampRect(this._computeSnapRect(normalizedSide, workarea));
 
     this._animateSnapTransition(record);
     this._applyRect(record.el, record.rect);
@@ -2070,7 +2092,7 @@ export class KiraWM {
     const style = document.createElement('style');
     style.id = 'kira-wm-z3-polish-style';
     style.textContent = `
-/* Z3 Specular Focus Ring & Aluminium-OS Active/Inactive Elevation */
+/* Z3 Specular Focus Ring, macOS Traffic Lights & Aluminium-OS Elevation */
 .kira-window:not(.dragging):not(.resizing) {
   transition:
     box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -2078,17 +2100,28 @@ export class KiraWM {
     opacity 180ms ease;
 }
 .kira-window.is-inactive:not(.is-focused):not(.focused) {
-  opacity: 0.94;
+  opacity: 0.93;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 1px rgba(255, 255, 255, 0.09),
+    0 14px 34px rgba(0, 0, 0, 0.36);
 }
 .kira-window.is-focused,
 .kira-window.focused,
 .kira-window.active {
   opacity: 1;
+  border-color: rgba(186, 224, 255, 0.36);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 0 0 1.5px rgba(148, 197, 255, 0.42),
-    0 24px 58px rgba(0, 0, 0, 0.56),
-    0 8px 22px rgba(15, 23, 42, 0.38);
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 0 0 1px rgba(147, 197, 253, 0.46),
+    0 28px 68px rgba(0, 0, 0, 0.62),
+    0 10px 26px rgba(15, 23, 42, 0.44);
+}
+.kira-window.dragging {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 0 0 1.5px rgba(147, 197, 253, 0.54),
+    0 34px 78px rgba(0, 0, 0, 0.68);
 }
 .kira-window.is-focused::before,
 .kira-window.focused::before,
@@ -2100,15 +2133,74 @@ export class KiraWM {
   padding: 1px;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.28) 0%,
-    rgba(148, 197, 255, 0.14) 28%,
-    rgba(255, 255, 255, 0.04) 100%
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(147, 197, 253, 0.22) 26%,
+    rgba(255, 255, 255, 0.06) 100%
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
   z-index: 4;
+}
+
+/* Polished macOS Traffic-Light Controls with Hover Glyphs & Inactive Desaturation */
+.kira-window .win-controls.traffic-lights {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 3px;
+  border-radius: 999px;
+}
+.kira-window .win-controls .tl-btn {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0.5px solid rgba(0, 0, 0, 0.34);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.42),
+    0 1px 2px rgba(0, 0, 0, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 110ms ease, filter 120ms ease;
+}
+.kira-window .win-controls .tl-close { background-color: #ff5f57; }
+.kira-window .win-controls .tl-min   { background-color: #febc2e; }
+.kira-window .win-controls .tl-max   { background-color: #28c840; }
+.kira-window.is-inactive:not(.is-focused):not(.focused) .win-controls:not(:hover) .tl-btn {
+  background-color: rgba(148, 163, 184, 0.32);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+.kira-window .win-controls .tl-btn:active {
+  transform: scale(0.92);
+  filter: brightness(0.92);
+}
+.kira-window .win-controls .tl-btn::after {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 110ms ease;
+  pointer-events: none;
+}
+.kira-window .win-controls .tl-close::after { content: "×"; color: rgba(77, 10, 8, 0.86); }
+.kira-window .win-controls .tl-min::after   { content: "−"; color: rgba(92, 54, 4, 0.86); }
+.kira-window .win-controls .tl-max::after   { content: "+"; color: rgba(8, 66, 20, 0.86); }
+.kira-window.maximized .win-controls .tl-max::after { content: "⤡"; font-size: 8px; }
+.kira-window .win-controls:hover .tl-btn::after,
+.kira-window .win-controls:focus-within .tl-btn::after {
+  opacity: 1;
 }
 
 /* Smooth Snap-Zone Transitions & Preview Overlay */
@@ -3443,18 +3535,27 @@ body.kira-expose-active {
    */
   _clampRect({ x, y, w, h }) {
     const workarea = this.getWorkarea();
+    const minTop = Math.max(MENU_BAR_MIN_SAFE_TOP, workarea.y);
+    const vh = (typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0)
+      ? window.innerHeight
+      : 1080;
+    const maxBottom = Math.min(workarea.y + workarea.h, vh - DOCK_MIN_SAFE_BOTTOM);
+    const usableH = Math.max(120, maxBottom - minTop);
+    const minW = Math.min(MIN_WIDTH, workarea.w);
+    const minH = Math.min(MIN_HEIGHT, usableH);
+
     const rawW = Number.isFinite(w) ? w : 640;
     const rawH = Number.isFinite(h) ? h : 440;
-    const clampedW = Math.max(MIN_WIDTH, Math.min(rawW, workarea.w));
-    const clampedH = Math.max(MIN_HEIGHT, Math.min(rawH, workarea.h));
+    const clampedW = Math.max(minW, Math.min(rawW, workarea.w));
+    const clampedH = Math.max(minH, Math.min(rawH, usableH));
     const maxX = Math.max(workarea.x, workarea.x + workarea.w - clampedW);
-    const maxY = Math.max(workarea.y, workarea.y + workarea.h - clampedH);
+    const maxY = Math.max(minTop, maxBottom - clampedH);
     const safeX = Number.isFinite(x) ? x : workarea.x;
-    const safeY = Number.isFinite(y) ? y : workarea.y;
+    const safeY = Number.isFinite(y) ? y : minTop;
 
     return {
       x: Math.round(Math.max(workarea.x, Math.min(maxX, safeX))),
-      y: Math.round(Math.max(workarea.y, Math.min(maxY, safeY))),
+      y: Math.round(Math.max(minTop, Math.min(maxY, safeY))),
       w: Math.round(clampedW),
       h: Math.round(clampedH),
     };
@@ -3622,7 +3723,7 @@ body.kira-expose-active {
         return;
       }
 
-      if (!e.shiftKey && (e.key === 'ArrowLeft' || e.code === 'ArrowLeft')) {
+      if (!e.shiftKey && (e.key === 'ArrowLeft' || e.code === 'ArrowLeft' || e.key === 'Left')) {
         const targetId = this.activeId ?? this._findTopmostVisibleId();
         if (!this._isEditableTarget(e.target) && targetId && this.windows.has(targetId)) {
           e.preventDefault();
@@ -3631,7 +3732,7 @@ body.kira-expose-active {
         return;
       }
 
-      if (!e.shiftKey && (e.key === 'ArrowRight' || e.code === 'ArrowRight')) {
+      if (!e.shiftKey && (e.key === 'ArrowRight' || e.code === 'ArrowRight' || e.key === 'Right')) {
         const targetId = this.activeId ?? this._findTopmostVisibleId();
         if (!this._isEditableTarget(e.target) && targetId && this.windows.has(targetId)) {
           e.preventDefault();
@@ -3640,11 +3741,25 @@ body.kira-expose-active {
         return;
       }
 
-      if (!e.shiftKey && (e.key === 'ArrowUp' || e.code === 'ArrowUp')) {
+      if (!e.shiftKey && (e.key === 'ArrowUp' || e.code === 'ArrowUp' || e.key === 'Up')) {
         const targetId = this.activeId ?? this._findTopmostVisibleId();
         if (!this._isEditableTarget(e.target) && targetId && this.windows.has(targetId)) {
           e.preventDefault();
           this.toggleMaximize(targetId);
+        }
+        return;
+      }
+
+      if (!e.shiftKey && (e.key === 'ArrowDown' || e.code === 'ArrowDown' || e.key === 'Down')) {
+        const targetId = this.activeId ?? this._findTopmostVisibleId();
+        if (!this._isEditableTarget(e.target) && targetId && this.windows.has(targetId)) {
+          e.preventDefault();
+          const rec = this.windows.get(targetId);
+          if (rec && (rec.maximized || rec.snapped)) {
+            this.restoreDefaultBounds(targetId);
+          } else {
+            this.minimizeWindow(targetId);
+          }
         }
         return;
       }
@@ -4170,8 +4285,8 @@ body.kira-expose-active {
 #stage-rail.kira-stage-rail {
   position: fixed;
   left: ${STAGE_RAIL_MARGIN}px;
-  top: 52px;
-  bottom: 116px;
+  top: 44px;
+  bottom: 96px;
   width: ${STAGE_RAIL_WIDTH}px;
   z-index: 820;
   display: flex;

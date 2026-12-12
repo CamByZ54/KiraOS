@@ -37,6 +37,10 @@
     }
     :root {
       --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+      --kira-font-features: 'cv02', 'cv03', 'cv04', 'cv11';
+    }
+    html, body {
+      font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     }
   </style>
   <link rel="stylesheet" href="css/tokens.css" />
@@ -73,7 +77,26 @@
       <div id="topbar-right" class="topbar-right kira-topbar-right" role="group" aria-label="System Status and Controls"></div>
     </header>
 
-    <section id="spotlight-bar" class="kira-spotlight-bar" role="search" aria-label="Kira AI Spotlight"></section>
+    <section id="spotlight-bar" class="kira-spotlight-bar" role="search" aria-label="Kira AI Spotlight">
+      <form class="spotlight-shell kira-spotlight-form" data-spotlight-form autocomplete="off">
+        <span class="spotlight-icon kira-spotlight-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+        </span>
+        <input
+          id="spotlight-input"
+          type="search"
+          class="spotlight-input kira-spotlight-input"
+          data-spotlight-input
+          placeholder="Search KiraOS apps, files, or ask KiraAI..."
+          aria-label="Search KiraOS apps, files, or ask KiraAI..."
+          autocomplete="off"
+        />
+        <span class="spotlight-kbd kira-spotlight-kbd">⌘K</span>
+      </form>
+    </section>
 
     <aside
       id="stage-rail"
@@ -86,6 +109,26 @@
     <section id="window-layer" class="kira-window-layer" role="region" aria-label="Application Windows"></section>
 
     <aside id="control-center" class="kira-control-center" role="complementary" aria-label="Control Center"></aside>
+
+    <aside
+      id="w42-desktop-telemetry-pill"
+      class="kira-desktop-telemetry-pill"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      aria-label="KiraOS Live System Telemetry"
+      data-w42-surface="desktop-pill"
+      data-live-telemetry="true"
+    >
+      <span class="w42-pill-brand">
+        <span class="w42-ribbon-dot" aria-hidden="true"></span>
+        <span id="telemetry-pill-os" data-telemetry-slot="os">KiraOS v0.1.0-alpha</span>
+      </span>
+      <span class="w42-pill-sep" aria-hidden="true">&middot;</span>
+      <span id="telemetry-pill-arch" class="w42-pill-item" data-w42-metric="os" data-telemetry-slot="arch">Universal Native OS</span>
+      <span class="w42-pill-sep" aria-hidden="true">&middot;</span>
+      <span id="telemetry-pill-fps" class="w42-pill-item is-accent" data-w42-metric="fps" data-telemetry-slot="fps">60 FPS HiDPI</span>
+    </aside>
 
     <nav id="dock-wrap" class="kira-dock-wrap" aria-label="Application Dock"></nav>
   </main>

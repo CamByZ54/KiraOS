@@ -17,6 +17,10 @@ extern "C" {
 
 #define KIRA_ACTION_MAX_ENTRIES 64U
 
+#define KIRA_INTENT_TAINT_NONE         0u
+#define KIRA_INTENT_TAINT_UNTRUSTED_FS (1u << 0)
+#define KIRA_INTENT_TAINT_LLM          (1u << 1)
+
 typedef enum {
     KIRA_PARAM_NONE = 0,
     KIRA_PARAM_STR  = 1,
@@ -34,8 +38,21 @@ typedef struct {
 } kira_action_entry_t;
 
 typedef struct {
+    char     action_id[16];
+    uint32_t caller_uid;
+    uint32_t taint_mask;
+    uint64_t consent_nonce;
+    uint8_t  hmac_tag[32];
+} kira_appintent_req_t;
+
+typedef struct {
     kira_action_entry_t items[KIRA_ACTION_MAX_ENTRIES];
     size_t count;
+    uint64_t active_consent_nonce;
+    uint32_t consent_caller_uid;
+    uint32_t nonce_seq;
+    char consent_action_id[16];
+    uint8_t consent_active;
 } kira_action_registry_t;
 
 /*
@@ -73,6 +90,12 @@ int kira_action_register(kira_action_registry_t *reg,
  */
 const kira_action_entry_t *kira_action_find_key(const kira_action_registry_t *reg,
                                                 const char *quick_key);
+
+/* RFC-W48 N215 / M9: Single-use consent nonce gate & typed AppIntent dispatch. */
+uint64_t kira_action_mint_consent_nonce(kira_action_registry_t *reg, const char *action_id,
+                                        uint32_t caller_uid, uint8_t out_hmac_tag[32]);
+int kira_action_dispatch_appintent(kira_action_registry_t *reg, const kira_appintent_req_t *req);
+int kira_action_w48_selftest(void);
 
 #ifdef __cplusplus
 }

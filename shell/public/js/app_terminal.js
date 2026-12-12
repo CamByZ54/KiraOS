@@ -27,7 +27,7 @@ const MAX_HISTORY = 200;
 const MAX_SCROLLBACK_LINES = 500;
 const DEFAULT_INSPECT_TARGET = 'build/kira-ai';
 
-const BUILTIN_COMMANDS = ['help', 'clear', 'status', 'sched-status', 'doctor', 'manifest', 'audit', 'audit-store', 'pkg-audit', 'audit-log', 'ai:health', 'ai-health', 'sandbox', 'sandbox-check', 'check-sandbox', 'security-caps', 'supervisor-uptime', 'supervisor-metrics', 'boot-plan', 'crashes', 'term-posture', 'gaming-env', 'boot-status', 'sys-overview', 'shader', 'mem', 'load', 'net', 'procs', 'env', 'mounts', 'fd', 'limits', 'cgroup', 'sched', 'caps', 'services', 'inspect', 'kira-ctl status', 'kira-run --inspect', 'kira-pkg status', 'uname -a', 'privacy', 'watchdog', 'glass-policy', 'ai stream demo', 'ai-stream', '/a2ui'];
+const BUILTIN_COMMANDS = ['help', 'clear', 'status', 'sched-status', 'doctor', 'manifest', 'audit', 'audit-store', 'pkg-audit', 'audit-log', 'ai:health', 'ai-health', 'sandbox', 'sandbox-check', 'check-sandbox', 'security-caps', 'supervisor-uptime', 'supervisor-metrics', 'boot-plan', 'crashes', 'term-posture', 'gaming-env', 'boot-status', 'sys-overview', 'shader', 'mem', 'load', 'net', 'procs', 'env', 'mounts', 'fd', 'limits', 'cgroup', 'sched', 'caps', 'services', 'inspect', 'kira-ctl status', 'kira-run --inspect', 'kira-pkg status', 'uname -a', 'privacy', 'watchdog', 'glass-policy', 'ai-stream', 'a2ui-live', 'ai stream demo', '/a2ui'];
 
 const LIVE_COMMAND_PILLS = [
   { cmd: 'status', label: 'status', tone: 'sky', title: 'Live OS kernel, uptime & security status via /api/status + /api/exec' },
@@ -73,7 +73,8 @@ const ALUMINIUM_QUICK_ACTIONS = [
   { cmd: 'privacy', label: 'privacy', tone: 'emerald', title: 'Inspect live Y2 privacy timeline & sensor gate via /api/privacy-timeline' },
   { cmd: 'watchdog', label: 'watchdog', tone: 'amber', title: 'Inspect live supervisor watchdog metrics & Z3 hang-guard policy' },
   { cmd: 'glass-policy', label: 'glass-policy', tone: 'violet', title: 'Inspect Aluminium-OS spatial glass, WCAG contrast & HiDPI scaling policy' },
-  { cmd: 'ai stream demo', label: 'ai stream demo', tone: 'cyan', title: 'Run live KiraAI streaming telemetry demo (/api/ai/stream -> /api/ai)' },
+  { cmd: 'ai-stream', label: 'ai-stream', tone: 'cyan', title: 'Run live KiraAI SSE telemetry stream (/api/ai/stream -> /api/ai)' },
+  { cmd: 'a2ui-live', label: 'a2ui-live', tone: 'emerald', title: 'Fetch and render live KIRA_A2UI_V1 frames (/api/ai/a2ui/demo)' },
 ];
 
 const QUICK_ACTION_PILLS = [
@@ -170,6 +171,11 @@ function injectStyles() {
     .kira-term-dot.busy {
       background: #38bdf8;
       box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
+    }
+
+    .kira-term-dot.err {
+      background: #fb7185;
+      box-shadow: 0 0 12px rgba(251, 113, 133, 0.85);
     }
 
     .kira-term-title {
@@ -487,6 +493,7 @@ function injectStyles() {
       overflow-y: auto;
       overflow-x: hidden;
       overscroll-behavior: contain;
+      scroll-behavior: smooth;
       padding: 10px 14px;
       display: flex;
       flex-direction: column;
@@ -645,9 +652,70 @@ function injectStyles() {
       color: #e2e8f0;
     }
 
+    .kira-term-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 12px;
+      margin-bottom: 4px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14) 0%, rgba(15, 23, 42, 0.86) 55%, rgba(16, 185, 129, 0.11) 100%);
+      border: 1px solid rgba(125, 211, 252, 0.28);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 16px rgba(0, 0, 0, 0.24);
+      font-family: var(--kt-font-ui);
+      flex-shrink: 0;
+    }
+
+    .kira-term-banner-left {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .kira-term-banner-title {
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .kira-term-banner-sub {
+      color: #94a3b8;
+      font-family: var(--kt-font-mono);
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+
+    .kira-term-banner-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-family: var(--kt-font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(52, 211, 153, 0.36);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
     .kira-term-pass {
       color: #34d399;
       font-weight: 700;
+    }
+
+    .kira-term-line.kira-term-pass {
+      padding: 2px 8px;
+      border-left: 2px solid rgba(52, 211, 153, 0.72);
+      border-radius: 0 6px 6px 0;
+      background: rgba(16, 185, 129, 0.08);
     }
 
     .kira-term-warn {
@@ -655,9 +723,24 @@ function injectStyles() {
       font-weight: 600;
     }
 
+    .kira-term-line.kira-term-warn {
+      padding: 2px 8px;
+      border-left: 2px solid rgba(251, 191, 36, 0.78);
+      border-radius: 0 6px 6px 0;
+      background: rgba(245, 158, 11, 0.09);
+    }
+
     .kira-term-err {
-      color: #fb7185;
+      color: #fda4af;
       font-weight: 500;
+    }
+
+    .kira-term-line.kira-term-err {
+      padding: 3px 9px;
+      margin: 1px 0;
+      border-left: 2.5px solid #fb7185;
+      border-radius: 0 6px 6px 0;
+      background: rgba(244, 63, 94, 0.12);
     }
 
     .kira-term-key {
@@ -1442,9 +1525,28 @@ export function createTerminalApp(api) {
   let isBusy = false;
   let destroyed = false;
   let activeCommandHadError = false;
+  let scrollRafId = null;
 
-  function scrollToBottom() {
-    output.scrollTop = output.scrollHeight;
+  function scrollToBottom(instant = false) {
+    if (destroyed) return;
+    if (instant || typeof requestAnimationFrame !== 'function') {
+      output.scrollTop = output.scrollHeight;
+      return;
+    }
+    if (scrollRafId !== null) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null;
+      if (destroyed) return;
+      if (typeof output.scrollTo === 'function') {
+        try {
+          output.scrollTo({ top: output.scrollHeight, behavior: 'smooth' });
+          return;
+        } catch {
+          // Fall back to direct scrollTop assignment
+        }
+      }
+      output.scrollTop = output.scrollHeight;
+    });
   }
 
   function trimScrollback() {
@@ -1478,6 +1580,7 @@ export function createTerminalApp(api) {
 
   function updateHeaderTelemetry(exitCode, durationMs) {
     const code = Number.isFinite(Number(exitCode)) ? Number(exitCode) : 0;
+    statusDot.classList.toggle('err', code !== 0);
     headerExitBadge.className = `kira-term-exit-badge ${code === 0 ? 'is-ok' : 'is-err'}`;
     headerExitBadge.textContent = `exit ${code}`;
     headerExitBadge.title = code === 0 ? 'Last command succeeded (exit 0)' : `Last command exited with code ${code}`;
@@ -1569,6 +1672,34 @@ export function createTerminalApp(api) {
     output.appendChild(line);
     trimScrollback();
     scrollToBottom();
+  }
+
+  function appendBootBanner() {
+    const banner = document.createElement('div');
+    banner.className = 'kira-term-banner';
+    banner.setAttribute('data-role', 'os-banner');
+
+    const left = document.createElement('div');
+    left.className = 'kira-term-banner-left';
+
+    const heading = document.createElement('div');
+    heading.className = 'kira-term-banner-title';
+    heading.textContent = `${OS_VERSION} — KiraTerminal Live Host Shell`;
+
+    const sub = document.createElement('div');
+    sub.className = 'kira-term-banner-sub';
+    sub.textContent = 'Live host runtime • Quick commands: status · doctor · ai-stream · a2ui-live · help';
+
+    left.append(heading, sub);
+
+    const pill = document.createElement('span');
+    pill.className = 'kira-term-banner-pill';
+    pill.textContent = 'LIVE HOST';
+
+    banner.append(left, pill);
+    output.appendChild(banner);
+    trimScrollback();
+    scrollToBottom(true);
   }
 
   function appendDivider() {
@@ -1669,8 +1800,8 @@ export function createTerminalApp(api) {
     appendKeyValue('privacy', 'Inspect live Y2 privacy timeline & sensor gate via /api/privacy-timeline', 'kira-term-meta');
     appendKeyValue('watchdog', 'Inspect live supervisor watchdog metrics, crash ring & Z3 hang-guard policy', 'kira-term-meta');
     appendKeyValue('glass-policy', 'Inspect Aluminium-OS spatial glass, WCAG contrast & HiDPI scaling policy', 'kira-term-meta');
-    appendKeyValue('ai stream demo', 'Run live KiraAI streaming telemetry demo (/api/ai/stream -> /api/ai)', 'kira-term-meta');
-    appendKeyValue('/a2ui', 'Fetch and render live KIRA_A2UI_V1 frames (CARD, DIFF_HUNK, ACTION_PILL) via /api/ai/a2ui/demo', 'kira-term-meta');
+    appendKeyValue('ai-stream', 'Run live KiraAI SSE telemetry stream (/api/ai/stream -> /api/ai; alias: ai stream demo)', 'kira-term-meta');
+    appendKeyValue('a2ui-live', 'Fetch and render live KIRA_A2UI_V1 frames (CARD, DIFF_HUNK, ACTION_PILL; alias: /a2ui)', 'kira-term-meta');
     appendMeta('  Use ArrowUp/ArrowDown for command history, Tab for completion, or enter any live shell command.');
   }
 
@@ -4684,14 +4815,14 @@ export function createTerminalApp(api) {
           : 0;
       const daemonState = health?.ok === false ? 'DEGRADED' : 'ONLINE';
 
-      appendBlock(`${OS_VERSION} — KiraAI Live Stream Demo (/api/ai • ${query})`, 'kira-term-cmd');
+      appendBlock(`${OS_VERSION} — KiraAI Live Telemetry Stream (/api/ai • ${query})`, 'kira-term-cmd');
       appendKeyValue('[tool_start]', `kira-ai daemon=${daemonState} • registered_tools=${toolCount}`, 'kira-term-cmd');
       renderAiTelemetry(aiRes, `Live Stream Payload (${query})`, '[tool_done]', 'No AI stream telemetry returned');
       return { ok: !activeCommandHadError, exitCode: activeCommandHadError ? 1 : 0 };
     } catch (err) {
       if (destroyed) return { ok: false, exitCode: 1 };
       appendBlock(
-        `ai stream demo failed: ${err instanceof Error ? err.message : String(err)}`,
+        `ai-stream failed: ${err instanceof Error ? err.message : String(err)}`,
         'kira-term-err'
       );
       return { ok: false, exitCode: 1 };
@@ -4700,7 +4831,7 @@ export function createTerminalApp(api) {
 
   async function runA2uiDemo() {
     try {
-      appendBlock(`${OS_VERSION} — KIRA_A2UI_V1 Live Frames (/api/ai/a2ui/demo)`, 'kira-term-cmd');
+      appendBlock(`${OS_VERSION} — KIRA_A2UI_V1 Live Frames (a2ui-live)`, 'kira-term-cmd');
       const streamContainer = document.createElement('div');
       streamContainer.className = 'kira-a2ui-stream';
       streamContainer.setAttribute('data-a2ui-stream', 'true');
@@ -4708,12 +4839,12 @@ export function createTerminalApp(api) {
       trimScrollback();
       scrollToBottom();
 
-      const res = await KiraA2UIRenderer.loadDemoFrames(streamContainer);
+      const res = await KiraA2UIRenderer.loadLiveFrames(streamContainer);
       if (destroyed) return { ok: false, exitCode: 1 };
 
       if (!res || !res.ok) {
         appendBlock(
-          `a2ui demo failed: ${res?.error || 'Unable to load /api/ai/a2ui/demo'}`,
+          `a2ui-live failed: ${res?.error || 'Unable to load KIRA_A2UI_V1 frames'}`,
           'kira-term-err'
         );
         return { ok: false, exitCode: 1 };
@@ -4729,7 +4860,7 @@ export function createTerminalApp(api) {
     } catch (err) {
       if (destroyed) return { ok: false, exitCode: 1 };
       appendBlock(
-        `a2ui demo failed: ${err instanceof Error ? err.message : String(err)}`,
+        `a2ui-live failed: ${err instanceof Error ? err.message : String(err)}`,
         'kira-term-err'
       );
       return { ok: false, exitCode: 1 };
@@ -4843,9 +4974,9 @@ export function createTerminalApp(api) {
         outcome = await runWatchdog();
       } else if (cmd === 'glass-policy') {
         outcome = await runGlassPolicy();
-      } else if (cmd === 'ai stream demo' || cmd === 'ai-stream' || cmd === 'ai stream') {
+      } else if (cmd === 'ai-stream' || cmd === 'ai stream' || cmd === 'ai stream demo') {
         outcome = await runAiStreamDemo();
-      } else if (cmd === '/a2ui' || cmd === 'a2ui') {
+      } else if (cmd === 'a2ui-live' || cmd === '/a2ui' || cmd === 'a2ui') {
         outcome = await runA2uiDemo();
       } else if (cmd === 'inspect' || cmd.startsWith('inspect ')) {
         const target = cmd.slice('inspect'.length).trim() || DEFAULT_INSPECT_TARGET;
@@ -4896,8 +5027,7 @@ export function createTerminalApp(api) {
 
   async function runBootDiagnostics() {
     setBusy(true);
-    appendBlock(`${OS_VERSION} — KiraTerminal Live Diagnostics`, 'kira-term-cmd');
-    appendMeta(`Connected to live host runtime • Commands: help, status, uname -a, ps, doctor`);
+    appendBootBanner();
     appendDivider();
 
     try {
@@ -5054,6 +5184,10 @@ export function createTerminalApp(api) {
   root.getScrollbackLimit = () => MAX_SCROLLBACK_LINES;
   root.destroy = () => {
     destroyed = true;
+    if (scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafId);
+      scrollRafId = null;
+    }
   };
 
   // Run live diagnostics automatically on mount
@@ -5348,7 +5482,7 @@ async function loadA2uiDemoFrames(containerEl) {
     const errMsg = safeA2uiText(err instanceof Error ? err.message : String(err));
     const errEl = document.createElement('div');
     errEl.className = 'kira-a2ui-frame kira-a2ui-declass';
-    errEl.textContent = `Failed to load A2UI demo frames: ${errMsg}`;
+    errEl.textContent = `Failed to load A2UI live frames: ${errMsg}`;
     containerEl.appendChild(errEl);
     return { ok: false, count: 0, frames: [], elements: [], error: errMsg };
   }
@@ -5357,6 +5491,7 @@ async function loadA2uiDemoFrames(containerEl) {
 export const KiraA2UIRenderer = {
   version: 'KIRA_A2UI_V1',
   renderFrame: renderA2uiFrame,
+  loadLiveFrames: loadA2uiDemoFrames,
   loadDemoFrames: loadA2uiDemoFrames,
 };
 

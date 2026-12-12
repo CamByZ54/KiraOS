@@ -1,7 +1,7 @@
 /**
- * KiraOS v0.1.0-alpha — Wave 45 Team 2 (Subagent T2-9)
- * Additive Dynamic Island Continuity HUD & Subsystem Status Popover for kira-shell.
+ * KiraOS v0.1.0-alpha — Continuity HUD & Live Bottom-Right Telemetry Pill
  * Zero-dependency, fail-safe, idempotent IIFE (compatible with classic <script> and ES module loading).
+ * Wired directly to /api/status with clean fallback (zero hardcoded binary sizes or stale Wave labels).
  */
 (() => {
   'use strict';
@@ -17,14 +17,25 @@
   const STYLE_ID = 'w45-continuity-hud-style';
   const PILL_ID = 'w45-island-pill';
   const POPOVER_ID = 'w45-continuity-popover';
-  const STATUS_ENDPOINT = '/api/w45-t2-status';
-  const FETCH_TIMEOUT_MS = 1800;
+  const TELEMETRY_PILL_ID = 'kira-live-telemetry-pill';
+  const LEGACY_PILL_ID = 'w42-desktop-telemetry-pill';
+  const STATUS_ENDPOINT = '/api/status';
+  const FETCH_TIMEOUT_MS = 2200;
+  const POLL_INTERVAL_MS = 10000;
+  const OS_RELEASE = 'KiraOS v0.1.0-alpha';
 
   const DEFAULT_STATUS = Object.freeze({
     source: 'local-fallback',
-    pillText: 'KiraOS \u00B7 Continuity Active \u00B7 48kHz',
-    wave: 'Wave 45 \u00B7 Team 2',
+    release: OS_RELEASE,
     version: 'v0.1.0-alpha',
+    pillText: 'KiraOS \u00B7 Continuity Active \u00B7 48kHz',
+    telemetry: Object.freeze({
+      online: false,
+      uptimeLabel: 'standby',
+      cpuLabel: null,
+      ramLabel: null,
+      kernel: null,
+    }),
     subsystems: [
       {
         id: 'windowserver-iosurface',
@@ -77,17 +88,17 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(14, 16, 22, 0.82);
   color: rgba(245, 247, 252, 0.96);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.01em;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(185%);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
   transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
               border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -106,7 +117,7 @@
 .w45-island-pill:hover {
   background: rgba(22, 26, 36, 0.92);
   border-color: rgba(125, 211, 252, 0.42);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(125, 211, 252, 0.16), inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(125, 211, 252, 0.16), inset 0 0.5px 0 rgba(255, 255, 255, 0.26);
 }
 
 .w45-island-pill:focus-visible {
@@ -158,13 +169,13 @@
   max-width: calc(100vw - 24px);
   padding: 14px;
   border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(15, 18, 26, 0.88);
   color: rgba(248, 250, 252, 0.96);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
-  -webkit-backdrop-filter: blur(26px) saturate(190%);
-  backdrop-filter: blur(26px) saturate(190%);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(190%);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.24);
   opacity: 0;
   pointer-events: none;
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -202,7 +213,7 @@
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
   color: #f8fafc;
 }
 
@@ -348,6 +359,78 @@
   background: #34d399;
 }
 
+/* Live Bottom-Right Desktop Telemetry Pill */
+#${TELEMETRY_PILL_ID} {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9050;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(14, 18, 28, 0.78);
+  color: rgba(241, 245, 255, 0.94);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  backdrop-filter: blur(24px) saturate(185%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.08),
+    0 10px 26px rgba(2, 6, 16, 0.48);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-sizing: border-box;
+}
+
+#${TELEMETRY_PILL_ID}:hover {
+  background: rgba(22, 28, 42, 0.90);
+  border-color: rgba(133, 184, 255, 0.42);
+  transform: translateY(-1px);
+}
+
+#${TELEMETRY_PILL_ID} .kira-tp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.72);
+  flex-shrink: 0;
+}
+
+#${TELEMETRY_PILL_ID}[data-online="false"] .kira-tp-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.65);
+}
+
+#${TELEMETRY_PILL_ID} .kira-tp-brand {
+  font-weight: 600;
+  color: rgba(248, 250, 255, 0.98);
+}
+
+#${TELEMETRY_PILL_ID} .kira-tp-sep {
+  color: rgba(148, 163, 184, 0.55);
+}
+
+#${TELEMETRY_PILL_ID} .kira-tp-metric {
+  color: rgba(203, 215, 236, 0.88);
+}
+
+#${TELEMETRY_PILL_ID} .kira-tp-metric.is-accent {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
 @keyframes w45-pulse {
   0%, 100% {
     opacity: 1;
@@ -364,11 +447,28 @@
     animation: none;
   }
   .w45-island-pill,
-  .w45-continuity-popover {
+  .w45-continuity-popover,
+  #${TELEMETRY_PILL_ID} {
     transition: none;
   }
 }
 `;
+
+  function formatUptime(totalSeconds) {
+    const sec = Number(totalSeconds);
+    if (!Number.isFinite(sec) || sec < 0) {
+      return null;
+    }
+    const whole = Math.floor(sec);
+    const days = Math.floor(whole / 86400);
+    const hours = Math.floor((whole % 86400) / 3600);
+    const mins = Math.floor((whole % 3600) / 60);
+    const remSec = whole % 60;
+    if (days > 0) return `up ${days}d ${hours}h`;
+    if (hours > 0) return `up ${hours}h ${mins}m`;
+    if (mins > 0) return `up ${mins}m ${remSec}s`;
+    return `up ${remSec}s`;
+  }
 
   function buildIconSvg(kind) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -389,16 +489,12 @@
         'M2 17l10 5 10-5',
         'M2 12l10 5 10-5',
       ],
-      wave: [
-        'M2 12h3l2-6 4 12 3-8 2 2h6',
-      ],
+      wave: ['M2 12h3l2-6 4 12 3-8 2 2h6'],
       link: [
         'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71',
         'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
       ],
-      pointer: [
-        'M4 4l7.07 17 2.51-7.39L21 11.07 4 4z',
-      ],
+      pointer: ['M4 4l7.07 17 2.51-7.39L21 11.07 4 4z'],
     };
 
     const paths = pathsByKind[kind] || pathsByKind.layers;
@@ -413,47 +509,136 @@
   function cloneDefaultStatus() {
     return {
       source: DEFAULT_STATUS.source,
-      pillText: DEFAULT_STATUS.pillText,
-      wave: DEFAULT_STATUS.wave,
+      release: DEFAULT_STATUS.release,
       version: DEFAULT_STATUS.version,
+      pillText: DEFAULT_STATUS.pillText,
+      telemetry: { ...DEFAULT_STATUS.telemetry },
       subsystems: DEFAULT_STATUS.subsystems.map((s) => ({ ...s })),
     };
   }
 
-  function normalizePayload(raw) {
+  function normalizeStatusPayload(raw) {
     const merged = cloneDefaultStatus();
     if (!raw || typeof raw !== 'object') {
       return merged;
     }
 
     merged.source = 'kira_bridge';
+
+    const rawVer =
+      (typeof raw.version === 'string' && raw.version.trim()) ||
+      (typeof raw.shellVersion === 'string' && raw.shellVersion.trim()) ||
+      '0.1.0-alpha';
+    const normalizedVer = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
+    merged.version = normalizedVer;
+    merged.release =
+      typeof raw.release === 'string' && raw.release.trim()
+        ? raw.release.trim()
+        : `KiraOS ${normalizedVer}`;
+
+    const uptimeSec =
+      raw.host && typeof raw.host.uptimeSec === 'number'
+        ? raw.host.uptimeSec
+        : typeof raw.uptime_sec === 'number'
+          ? raw.uptime_sec
+          : null;
+    const uptimeLabel = formatUptime(uptimeSec);
+
+    const cpus =
+      typeof raw.cpus === 'number' && Number.isFinite(raw.cpus) && raw.cpus > 0
+        ? Math.round(raw.cpus)
+        : null;
+    const cpuLabel = cpus !== null ? `${cpus} CPU` : null;
+
+    let ramLabel = null;
+    const totalGib =
+      raw.ram && typeof raw.ram.gib === 'number' && Number.isFinite(raw.ram.gib)
+        ? raw.ram.gib
+        : typeof raw.ram_gib === 'number' && Number.isFinite(raw.ram_gib)
+          ? raw.ram_gib
+          : null;
+    const totalMib =
+      raw.ram && typeof raw.ram.mib === 'number' && Number.isFinite(raw.ram.mib)
+        ? raw.ram.mib
+        : null;
+    const freeMib =
+      raw.ram && typeof raw.ram.freeMib === 'number' && Number.isFinite(raw.ram.freeMib)
+        ? raw.ram.freeMib
+        : null;
+
+    if (totalMib && freeMib !== null && totalMib >= freeMib) {
+      const usedGib = ((totalMib - freeMib) / 1024).toFixed(1);
+      const totGibStr = (totalMib / 1024).toFixed(1);
+      ramLabel = `${usedGib}/${totGibStr} GiB RAM`;
+    } else if (totalGib !== null) {
+      ramLabel = `${totalGib.toFixed(1)} GiB RAM`;
+    }
+
+    const kernel =
+      typeof raw.kernel === 'string' && raw.kernel.trim() ? raw.kernel.trim() : null;
+
+    merged.telemetry = {
+      online: true,
+      uptimeLabel: uptimeLabel || 'live',
+      cpuLabel,
+      ramLabel,
+      kernel,
+    };
+
     if (typeof raw.pillText === 'string' && raw.pillText.trim()) {
       merged.pillText = raw.pillText.trim();
-    } else if (typeof raw.sample_rate_khz === 'number' && Number.isFinite(raw.sample_rate_khz)) {
-      merged.pillText = `KiraOS \u00B7 Continuity Active \u00B7 ${raw.sample_rate_khz}kHz`;
+    } else if (cpuLabel && ramLabel) {
+      merged.pillText = `KiraOS \u00B7 ${cpuLabel} \u00B7 ${ramLabel}`;
+    } else {
+      merged.pillText = `${merged.release} \u00B7 Continuity Active`;
     }
 
-    if (typeof raw.version === 'string' && raw.version.trim()) {
-      merged.version = raw.version.trim();
-    }
+    const wxClean =
+      raw.wx_clean === true || (raw.wx && String(raw.wx.status).toUpperCase() === 'CLEAN');
+    const vkCount =
+      typeof raw.vulkan_count === 'number'
+        ? raw.vulkan_count
+        : raw.vulkan && typeof raw.vulkan.count === 'number'
+          ? raw.vulkan.count
+          : null;
 
-    if (Array.isArray(raw.subsystems) && raw.subsystems.length > 0) {
-      const defaultsById = new Map(merged.subsystems.map((s) => [s.id, s]));
-      merged.subsystems = raw.subsystems.slice(0, 6).map((item, idx) => {
-        const fallback =
-          (item && item.id && defaultsById.get(item.id)) ||
-          DEFAULT_STATUS.subsystems[idx] ||
-          DEFAULT_STATUS.subsystems[0];
-        return {
-          id: (item && typeof item.id === 'string' && item.id) || fallback.id,
-          name: (item && typeof item.name === 'string' && item.name) || fallback.name,
-          detail: (item && typeof item.detail === 'string' && item.detail) || fallback.detail,
-          badge: (item && typeof item.badge === 'string' && item.badge) || fallback.badge,
-          tone: item && item.tone === 'warn' ? 'warn' : 'ok',
-          icon: (item && typeof item.icon === 'string' && item.icon) || fallback.icon,
-        };
-      });
-    }
+    merged.subsystems = [
+      {
+        id: 'host-runtime',
+        name: merged.release,
+        detail: [kernel || 'Live Host', uptimeLabel || 'Live'].join(' \u00B7 '),
+        badge: 'LIVE',
+        tone: 'ok',
+        icon: 'layers',
+      },
+      {
+        id: 'compute-memory',
+        name: 'Compute & Memory',
+        detail: [cpuLabel || 'Multi-Core', ramLabel || 'Memory Active'].join(' \u00B7 '),
+        badge: 'SYNC',
+        tone: 'ok',
+        icon: 'wave',
+      },
+      {
+        id: 'graphics-vulkan',
+        name: 'WindowServer & Vulkan',
+        detail:
+          vkCount !== null
+            ? `${vkCount} Vulkan ICD${vkCount === 1 ? '' : 's'} \u00B7 Zero-Copy Surface`
+            : 'Zero-Copy Surface \u00B7 HiDPI Active',
+        badge: vkCount !== null && vkCount > 0 ? 'GPU' : 'OK',
+        tone: 'ok',
+        icon: 'pointer',
+      },
+      {
+        id: 'security-wx',
+        name: 'Memory Protection (W^X)',
+        detail: wxClean ? 'W^X Enforced \u00B7 0 violations' : 'Hardening Monitor Active',
+        badge: wxClean ? 'CLEAN' : 'LIVE',
+        tone: 'ok',
+        icon: 'link',
+      },
+    ];
 
     return merged;
   }
@@ -492,6 +677,70 @@
   let listEl = null;
   let sourceEl = null;
   let subtitleEl = null;
+  let telemetryPillEl = null;
+  let pollTimer = null;
+
+  function buildTelemetrySegments(state) {
+    const t = state.telemetry || DEFAULT_STATUS.telemetry;
+    const segments = [];
+    if (t.online) {
+      if (t.uptimeLabel) segments.push({ text: t.uptimeLabel, accent: false });
+      if (t.cpuLabel) segments.push({ text: t.cpuLabel, accent: true });
+      if (t.ramLabel) segments.push({ text: t.ramLabel, accent: false });
+    }
+    if (segments.length === 0) {
+      segments.push({ text: 'Live Telemetry Standby', accent: false });
+    }
+    return segments;
+  }
+
+  function populateTelemetryPillElement(el, state, isLegacy) {
+    if (!el) return;
+    const t = state.telemetry || DEFAULT_STATUS.telemetry;
+    el.setAttribute('aria-label', `${state.release} Live System Telemetry`);
+    el.dataset.online = t.online ? 'true' : 'false';
+    el.textContent = '';
+
+    const dot = document.createElement('span');
+    dot.className = 'kira-tp-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    el.appendChild(dot);
+
+    const brand = document.createElement('span');
+    brand.className = isLegacy ? 'w42-pill-brand' : 'kira-tp-brand';
+    brand.textContent = state.release || OS_RELEASE;
+    el.appendChild(brand);
+
+    const segments = buildTelemetrySegments(state);
+    for (let i = 0; i < segments.length; i += 1) {
+      const sep = document.createElement('span');
+      sep.className = isLegacy ? 'w42-pill-sep' : 'kira-tp-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '\u00B7';
+      el.appendChild(sep);
+
+      const metric = document.createElement('span');
+      metric.className = isLegacy
+        ? segments[i].accent
+          ? 'w42-pill-item is-accent'
+          : 'w42-pill-item'
+        : segments[i].accent
+          ? 'kira-tp-metric is-accent'
+          : 'kira-tp-metric';
+      metric.textContent = segments[i].text;
+      el.appendChild(metric);
+    }
+  }
+
+  function syncBottomRightTelemetryPill(state) {
+    const legacyPill = document.getElementById(LEGACY_PILL_ID);
+    if (legacyPill) {
+      populateTelemetryPillElement(legacyPill, state, true);
+    }
+    if (telemetryPillEl) {
+      populateTelemetryPillElement(telemetryPillEl, state, false);
+    }
+  }
 
   function renderState(state) {
     currentState = state;
@@ -499,12 +748,15 @@
       pillLabelEl.textContent = state.pillText;
     }
     if (subtitleEl) {
-      subtitleEl.textContent = `${state.wave} \u00B7 ${state.version}`;
+      subtitleEl.textContent = `${state.release} \u00B7 Continuity`;
     }
     if (sourceEl) {
       sourceEl.textContent =
-        state.source === 'kira_bridge' ? 'Live telemetry (kira_bridge)' : 'Local telemetry ready';
+        state.source === 'kira_bridge' ? 'Live telemetry (/api/status)' : 'Local telemetry fallback';
     }
+
+    syncBottomRightTelemetryPill(state);
+
     if (!listEl) {
       return;
     }
@@ -607,7 +859,7 @@
           cache: 'no-store',
           signal: controller ? controller.signal : undefined,
         });
-        if (!res || !res.ok) {
+        if (!res) {
           renderState(cloneDefaultStatus());
           return currentState;
         }
@@ -617,7 +869,11 @@
           return currentState;
         }
         const data = await res.json();
-        const normalized = normalizePayload(data);
+        if (!data || typeof data !== 'object') {
+          renderState(cloneDefaultStatus());
+          return currentState;
+        }
+        const normalized = normalizeStatusPayload(data);
         renderState(normalized);
         return normalized;
       } finally {
@@ -629,6 +885,25 @@
       renderState(cloneDefaultStatus());
       return currentState;
     }
+  }
+
+  function ensureBottomRightTelemetryPill() {
+    if (document.getElementById(TELEMETRY_PILL_ID)) {
+      telemetryPillEl = document.getElementById(TELEMETRY_PILL_ID);
+      return;
+    }
+    telemetryPillEl = document.createElement('button');
+    telemetryPillEl.type = 'button';
+    telemetryPillEl.id = TELEMETRY_PILL_ID;
+    telemetryPillEl.setAttribute('role', 'status');
+    telemetryPillEl.setAttribute('aria-live', 'polite');
+    telemetryPillEl.setAttribute('title', 'KiraOS Live Telemetry — click to refresh or toggle Continuity HUD');
+    telemetryPillEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      fetchLiveStatus();
+      setOpen(!isOpen);
+    });
+    document.body.appendChild(telemetryPillEl);
   }
 
   function mountHud() {
@@ -680,7 +955,7 @@
       popoverEl.className = 'w45-continuity-popover';
       popoverEl.setAttribute('role', 'dialog');
       popoverEl.setAttribute('aria-modal', 'false');
-      popoverEl.setAttribute('aria-label', 'KiraOS Wave 45 Continuity Subsystems');
+      popoverEl.setAttribute('aria-label', 'KiraOS Continuity Subsystems');
       popoverEl.setAttribute('aria-hidden', 'true');
       popoverEl.hidden = true;
 
@@ -696,7 +971,7 @@
 
       subtitleEl = document.createElement('p');
       subtitleEl.className = 'w45-pop-subtitle';
-      subtitleEl.textContent = `${DEFAULT_STATUS.wave} \u00B7 ${DEFAULT_STATUS.version}`;
+      subtitleEl.textContent = `${OS_RELEASE} \u00B7 Continuity`;
 
       titleGroup.appendChild(title);
       titleGroup.appendChild(subtitleEl);
@@ -724,7 +999,7 @@
       sourceDot.setAttribute('aria-hidden', 'true');
 
       sourceEl = document.createElement('span');
-      sourceEl.textContent = 'Local telemetry ready';
+      sourceEl.textContent = 'Local telemetry fallback';
 
       sourceWrap.appendChild(sourceDot);
       sourceWrap.appendChild(sourceEl);
@@ -740,6 +1015,9 @@
       popoverEl.appendChild(footer);
 
       document.body.appendChild(popoverEl);
+
+      // Ensure bottom-right live telemetry pill is mounted and never shows stale data
+      ensureBottomRightTelemetryPill();
 
       // Render local fallback immediately so HUD is instant with zero flicker
       renderState(cloneDefaultStatus());
@@ -764,7 +1042,12 @@
           return;
         }
         const target = ev.target;
-        if (target && !popoverEl.contains(target) && !pillEl.contains(target)) {
+        if (
+          target &&
+          !popoverEl.contains(target) &&
+          !pillEl.contains(target) &&
+          (!telemetryPillEl || !telemetryPillEl.contains(target))
+        ) {
           setOpen(false);
         }
       });
@@ -802,8 +1085,15 @@
         getState: () => ({ ...currentState, isOpen }),
       });
 
-      // Non-blocking background sync with kira_bridge when served over HTTP(S)
+      // Non-blocking background sync with /api/status + periodic live refresh
       fetchLiveStatus();
+      if (pollTimer === null) {
+        pollTimer = setInterval(() => {
+          if (document.visibilityState !== 'hidden') {
+            fetchLiveStatus();
+          }
+        }, POLL_INTERVAL_MS);
+      }
     } catch (_) {
       // Fail-safe: never emit uncaught exceptions in kira-shell
     }

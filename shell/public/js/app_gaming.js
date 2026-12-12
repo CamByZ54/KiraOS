@@ -1,6 +1,12 @@
 /**
- * KiraOS v0.1.0-alpha — KiraGameCenter
- * X6 SteamOS / Aluminium-OS Consumer 2:3 Portrait Cover-Art Storefront for kira-shell
+ * KiraOS v0.1.0-alpha — KiraGameCenter (Zero-Gimmick Gaming Runtime Console)
+ * Live Vulkan / DXVK / VKD3D-Proton / Proton / GameMode probe telemetry and
+ * honest host hardware capability verification for kira-shell.
+ *
+ * Zero-Gimmick Standard:
+ *   - No hardcoded fake games, synthetic FPS counters, or fabricated GPU names.
+ *   - Reports "Not detected on host" honestly whenever discrete GPU hardware,
+ *     Vulkan ICDs, Proton, Wine, DXVK, VKD3D-Proton, or GameMode are absent.
  *
  * Pure ES module:
  *   export function createGamingApp(api) -> HTMLElement (.kira-gaming-app)
@@ -8,85 +14,80 @@
  */
 
 const STYLE_ID = 'kira-gaming-styles';
+const NOT_DETECTED_LABEL = 'Not detected on host';
 
 function encodeSvgDataUri(svg) {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
 }
 
-function buildCoverArtUri(item, variant = 'portrait') {
+/**
+ * Generates clean geometric technical artwork for each KiraOS runtime probe card.
+ */
+function buildProbeArtUri(item, variant = 'portrait') {
   const isHero = variant === 'hero';
   const w = isHero ? 1200 : 400;
-  const h = isHero ? 520 : 600;
+  const h = isHero ? 420 : 600;
   const { palette, artKind, monogram } = item;
   const [c1, c2, c3, glow] = palette;
 
   let scene = '';
-  if (artKind === 'cyberpunk') {
+  if (artKind === 'vkd3d') {
     scene = isHero
       ? `
-        <circle cx="880" cy="185" r="190" fill="url(#g-glow)" opacity="0.72"/>
-        <path d="M0 370 L110 290 L190 320 L290 215 L370 250 L490 155 L580 210 L690 140 L790 235 L920 170 L1050 265 L1200 220 L1200 520 L0 520 Z" fill="rgba(7,11,22,0.72)"/>
-        <rect x="468" y="165" width="44" height="240" rx="3" fill="rgba(14,22,42,0.88)" stroke="${c3}" stroke-opacity="0.35"/>
-        <rect x="674" y="148" width="58" height="270" rx="3" fill="rgba(12,18,36,0.9)" stroke="${glow}" stroke-opacity="0.45"/>
-        <rect x="898" y="182" width="48" height="230" rx="3" fill="rgba(14,22,42,0.86)" stroke="${c3}" stroke-opacity="0.3"/>
-        <line x1="0" y1="336" x2="1200" y2="274" stroke="${glow}" stroke-width="2" stroke-opacity="0.5"/>
-        <line x1="0" y1="354" x2="1200" y2="298" stroke="${c3}" stroke-width="1.2" stroke-opacity="0.38"/>
-        <circle cx="690" cy="176" r="5" fill="${glow}"/>
-        <circle cx="490" cy="196" r="3.5" fill="${c3}"/>
+        <circle cx="890" cy="180" r="175" fill="url(#g-glow)" opacity="0.62"/>
+        <polygon points="890,78 986,134 986,246 890,302 794,246 794,134" fill="none" stroke="${glow}" stroke-width="2.4" stroke-opacity="0.72"/>
+        <polygon points="890,118 952,154 952,226 890,262 828,226 828,154" fill="rgba(14,165,233,0.12)" stroke="${c3}" stroke-width="1.6" stroke-opacity="0.65"/>
+        <line x1="794" y1="134" x2="986" y2="246" stroke="${glow}" stroke-width="1.1" stroke-opacity="0.34"/>
+        <line x1="986" y1="134" x2="794" y2="246" stroke="${glow}" stroke-width="1.1" stroke-opacity="0.34"/>
       `
       : `
-        <circle cx="260" cy="175" r="145" fill="url(#g-glow)" opacity="0.78"/>
-        <path d="M0 390 L60 320 L110 345 L170 220 L230 255 L290 165 L350 245 L400 215 L400 600 L0 600 Z" fill="rgba(7,11,22,0.76)"/>
-        <rect x="155" y="230" width="46" height="250" rx="3" fill="rgba(14,22,42,0.9)" stroke="${c3}" stroke-opacity="0.35"/>
-        <rect x="266" y="176" width="54" height="290" rx="3" fill="rgba(12,18,36,0.92)" stroke="${glow}" stroke-opacity="0.48"/>
-        <line x1="0" y1="340" x2="400" y2="265" stroke="${glow}" stroke-width="2" stroke-opacity="0.55"/>
-        <line x1="0" y1="364" x2="400" y2="300" stroke="${c3}" stroke-width="1.2" stroke-opacity="0.35"/>
-        <circle cx="293" cy="204" r="4.5" fill="${glow}"/>
+        <circle cx="200" cy="210" r="135" fill="url(#g-glow)" opacity="0.66"/>
+        <polygon points="200,112 288,162 288,262 200,312 112,262 112,162" fill="none" stroke="${glow}" stroke-width="2.2" stroke-opacity="0.72"/>
+        <polygon points="200,148 256,180 256,244 200,276 144,244 144,180" fill="rgba(14,165,233,0.14)" stroke="${c3}" stroke-width="1.5" stroke-opacity="0.6"/>
       `;
-  } else if (artKind === 'vice') {
-    scene = isHero
-      ? `
-        <circle cx="860" cy="240" r="148" fill="url(#g-glow)" opacity="0.9"/>
-        <rect x="0" y="310" width="1200" height="210" fill="rgba(10,10,24,0.55)"/>
-        <line x1="650" y1="322" x2="1070" y2="322" stroke="${glow}" stroke-width="3" stroke-opacity="0.42"/>
-        <line x1="710" y1="346" x2="1010" y2="346" stroke="${c3}" stroke-width="2" stroke-opacity="0.32"/>
-        <path d="M980 520 C970 400 995 310 1055 215" stroke="rgba(10,8,22,0.88)" stroke-width="14" fill="none" stroke-linecap="round"/>
-        <path d="M1055 215 C1010 185 960 190 925 220 M1055 215 C1030 165 1065 140 1110 150 M1055 215 C1095 190 1145 205 1175 240" stroke="rgba(10,8,22,0.86)" stroke-width="9" fill="none" stroke-linecap="round"/>
-      `
-      : `
-        <circle cx="205" cy="220" r="115" fill="url(#g-glow)" opacity="0.92"/>
-        <rect x="0" y="305" width="400" height="295" fill="rgba(12,10,26,0.52)"/>
-        <line x1="75" y1="322" x2="330" y2="322" stroke="${glow}" stroke-width="3" stroke-opacity="0.48"/>
-        <line x1="110" y1="346" x2="295" y2="346" stroke="${c3}" stroke-width="2" stroke-opacity="0.34"/>
-        <path d="M315 580 C308 450 320 355 360 250" stroke="rgba(10,8,22,0.88)" stroke-width="12" fill="none" stroke-linecap="round"/>
-        <path d="M360 250 C315 225 275 235 248 262 M360 250 C340 202 365 182 396 190" stroke="rgba(10,8,22,0.86)" stroke-width="8" fill="none" stroke-linecap="round"/>
-      `;
-  } else if (artKind === 'elden') {
+  } else if (artKind === 'dxvk') {
     scene = `
-      <circle cx="${isHero ? 840 : 200}" cy="${isHero ? 210 : 225}" r="${isHero ? 165 : 128}" fill="url(#g-glow)" opacity="0.72"/>
-      <circle cx="${isHero ? 840 : 200}" cy="${isHero ? 210 : 225}" r="${isHero ? 92 : 76}" fill="none" stroke="${glow}" stroke-width="3.5" stroke-opacity="0.72"/>
-      <circle cx="${isHero ? 840 : 200}" cy="${isHero ? 248 : 258}" r="${isHero ? 64 : 52}" fill="none" stroke="${c3}" stroke-width="2.2" stroke-opacity="0.58"/>
-      <path d="M${isHero ? 840 : 200} ${isHero ? 88 : 112} L${isHero ? 840 : 200} ${isHero ? 355 : 378}" stroke="${glow}" stroke-width="2.5" stroke-opacity="0.65"/>
-      <path d="M0 ${h - 110} Q${w * 0.35} ${h - 190} ${w * 0.65} ${h - 135} T${w} ${h - 165} L${w} ${h} L0 ${h} Z" fill="rgba(8,9,16,0.78)"/>
+      <circle cx="${isHero ? 880 : 200}" cy="${isHero ? 190 : 215}" r="${isHero ? 165 : 130}" fill="url(#g-glow)" opacity="0.62"/>
+      <rect x="${isHero ? 770 : 108}" y="${isHero ? 115 : 145}" width="${isHero ? 220 : 184}" height="${isHero ? 148 : 132}" rx="18" fill="rgba(255,255,255,0.04)" stroke="${glow}" stroke-width="2" stroke-opacity="0.66"/>
+      <line x1="${isHero ? 798 : 132}" y1="${isHero ? 156 : 184}" x2="${isHero ? 962 : 268}" y2="${isHero ? 156 : 184}" stroke="${c3}" stroke-width="2" stroke-opacity="0.55"/>
+      <line x1="${isHero ? 798 : 132}" y1="${isHero ? 192 : 214}" x2="${isHero ? 934 : 244}" y2="${isHero ? 192 : 214}" stroke="${glow}" stroke-width="2" stroke-opacity="0.72"/>
+      <line x1="${isHero ? 798 : 132}" y1="${isHero ? 228 : 244}" x2="${isHero ? 904 : 220}" y2="${isHero ? 228 : 244}" stroke="${c3}" stroke-width="2" stroke-opacity="0.45"/>
     `;
-  } else if (artKind === 'hades') {
+  } else if (artKind === 'proton') {
+    const cx = isHero ? 885 : 200;
+    const cy = isHero ? 190 : 215;
     scene = `
-      <circle cx="${isHero ? 860 : 200}" cy="${isHero ? 190 : 200}" r="${isHero ? 150 : 120}" fill="url(#g-glow)" opacity="0.75"/>
-      <path d="M${isHero ? 820 : 168} ${isHero ? 130 : 145} A66 66 0 1 0 ${isHero ? 905 : 246} ${isHero ? 245 : 248} A52 52 0 1 1 ${isHero ? 820 : 168} ${isHero ? 130 : 145} Z" fill="${glow}" fill-opacity="0.78"/>
-      <polygon points="${isHero ? '860,120 930,240 790,240' : '200,130 278,275 122,275'}" fill="none" stroke="${c3}" stroke-width="2" stroke-opacity="0.52"/>
-      <path d="M0 ${h - 130} L${w * 0.28} ${h - 210} L${w * 0.54} ${h - 150} L${w * 0.82} ${h - 230} L${w} ${h - 170} L${w} ${h} L0 ${h} Z" fill="rgba(6,14,18,0.78)"/>
+      <circle cx="${cx}" cy="${cy}" r="${isHero ? 160 : 128}" fill="url(#g-glow)" opacity="0.62"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${isHero ? 105 : 86}" ry="${isHero ? 42 : 34}" transform="rotate(-24 ${cx} ${cy})" fill="none" stroke="${glow}" stroke-width="2" stroke-opacity="0.68"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${isHero ? 105 : 86}" ry="${isHero ? 42 : 34}" transform="rotate(36 ${cx} ${cy})" fill="none" stroke="${c3}" stroke-width="1.8" stroke-opacity="0.58"/>
+      <circle cx="${cx}" cy="${cy}" r="14" fill="${glow}" fill-opacity="0.86"/>
     `;
-  } else if (artKind === 'android') {
+  } else if (artKind === 'gamemode') {
+    const cx = isHero ? 885 : 200;
+    const cy = isHero ? 195 : 220;
+    const r = isHero ? 88 : 74;
     scene = `
-      <circle cx="${isHero ? 860 : 200}" cy="${isHero ? 210 : 230}" r="${isHero ? 155 : 130}" fill="url(#g-glow)" opacity="0.68"/>
-      <rect x="${isHero ? 775 : 122}" y="${isHero ? 145 : 168}" width="${isHero ? 170 : 156}" height="${isHero ? 128 : 122}" rx="34" fill="rgba(255,255,255,0.08)" stroke="${glow}" stroke-width="2.2" stroke-opacity="0.58"/>
-      <path d="M${isHero ? 812 : 156} ${isHero ? 210 : 228} L${isHero ? 842 : 184} ${isHero ? 236 : 254} L${isHero ? 908 : 246} ${isHero ? 182 : 200}" fill="none" stroke="${glow}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>
+      <circle cx="${cx}" cy="${cy}" r="${isHero ? 160 : 126}" fill="url(#g-glow)" opacity="0.64"/>
+      <path d="M${cx - r} ${cy + 16} A ${r} ${r} 0 1 1 ${cx + r} ${cy + 16}" fill="none" stroke="${c3}" stroke-width="8" stroke-linecap="round" stroke-opacity="0.35"/>
+      <path d="M${cx - r} ${cy + 16} A ${r} ${r} 0 0 1 ${cx + Math.round(r * 0.58)} ${cy - Math.round(r * 0.62)}" fill="none" stroke="${glow}" stroke-width="8" stroke-linecap="round" stroke-opacity="0.86"/>
+      <line x1="${cx}" y1="${cy + 10}" x2="${cx + Math.round(r * 0.45)}" y2="${cy - Math.round(r * 0.48)}" stroke="#f8fafc" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="${cx}" cy="${cy + 10}" r="6" fill="#f8fafc"/>
+    `;
+  } else if (artKind === 'wayland') {
+    const cx = isHero ? 885 : 200;
+    const cy = isHero ? 185 : 215;
+    scene = `
+      <circle cx="${cx}" cy="${cy}" r="${isHero ? 158 : 125}" fill="url(#g-glow)" opacity="0.64"/>
+      <rect x="${cx - 78}" y="${cy - 54}" width="156" height="108" rx="16" fill="rgba(255,255,255,0.05)" stroke="${glow}" stroke-width="2" stroke-opacity="0.68"/>
+      <rect x="${cx - 54}" y="${cy - 30}" width="108" height="60" rx="10" fill="rgba(56,189,248,0.12)" stroke="${c3}" stroke-width="1.5" stroke-opacity="0.62"/>
     `;
   } else {
+    const cx = isHero ? 885 : 200;
+    const cy = isHero ? 190 : 220;
     scene = `
-      <circle cx="${isHero ? 860 : 200}" cy="${isHero ? 210 : 225}" r="${isHero ? 155 : 130}" fill="url(#g-glow)" opacity="0.7"/>
-      <rect x="${isHero ? 765 : 114}" y="${isHero ? 145 : 168}" width="${isHero ? 190 : 172}" height="${isHero ? 128 : 118}" rx="28" fill="rgba(255,255,255,0.08)" stroke="${glow}" stroke-width="2" stroke-opacity="0.55"/>
-      <polygon points="${isHero ? '842,182 898,209 842,236' : '184,200 236,227 184,254'}" fill="${glow}" fill-opacity="0.92"/>
+      <circle cx="${cx}" cy="${cy}" r="${isHero ? 155 : 126}" fill="url(#g-glow)" opacity="0.64"/>
+      <rect x="${cx - 74}" y="${cy - 58}" width="148" height="116" rx="28" fill="rgba(255,255,255,0.06)" stroke="${glow}" stroke-width="2.2" stroke-opacity="0.64"/>
+      <path d="M${cx - 34} ${cy + 2} L${cx - 8} ${cy + 26} L${cx + 38} ${cy - 22}" fill="none" stroke="${glow}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"/>
     `;
   }
 
@@ -99,145 +100,136 @@ function buildCoverArtUri(item, variant = 'portrait') {
           <stop offset="100%" stop-color="${c3}"/>
         </linearGradient>
         <radialGradient id="g-glow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="${glow}" stop-opacity="0.95"/>
-          <stop offset="55%" stop-color="${glow}" stop-opacity="0.24"/>
+          <stop offset="0%" stop-color="${glow}" stop-opacity="0.9"/>
+          <stop offset="55%" stop-color="${glow}" stop-opacity="0.22"/>
           <stop offset="100%" stop-color="${glow}" stop-opacity="0"/>
         </radialGradient>
       </defs>
       <rect width="${w}" height="${h}" fill="url(#g-bg)"/>
-      <circle cx="${isHero ? 220 : 80}" cy="${isHero ? 110 : 90}" r="${isHero ? 240 : 160}" fill="${c3}" opacity="0.22"/>
+      <circle cx="${isHero ? 210 : 76}" cy="${isHero ? 105 : 88}" r="${isHero ? 220 : 150}" fill="${c3}" opacity="0.18"/>
       ${scene}
-      <text x="${isHero ? 48 : 28}" y="${isHero ? 72 : 54}" font-family="Inter,system-ui,sans-serif" font-size="${isHero ? 14 : 12}" font-weight="600" letter-spacing="3.5" fill="rgba(255,255,255,0.34)">${monogram}</text>
+      <text x="${isHero ? 44 : 24}" y="${isHero ? 64 : 48}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="${isHero ? 13 : 11}" font-weight="600" letter-spacing="2.8" fill="rgba(255,255,255,0.38)">${monogram}</text>
     </svg>
   `;
   return encodeSvgDataUri(svg);
 }
 
-const CATALOG_ITEMS = Object.freeze([
+/**
+ * Verified KiraOS Gaming & Graphics Runtime Probes (Zero-Gimmick — no fake games).
+ */
+const RUNTIME_PROBES = Object.freeze([
   {
-    id: 'dx12_probe',
-    title: 'Vulkan / DX12 Runtime Probe',
-    subtitle: 'Graphics API · VKD3D-Proton Verification',
-    cardSubtitle: 'DX12 Probe',
+    id: 'vkd3d-dx12',
+    title: 'VKD3D-Proton DX12 Probe',
+    subtitle: 'DirectX 12 → Vulkan 1.3 Shader Translation Pipeline',
+    cardSubtitle: 'Win64 PE · DX12 / VKD3D',
     target: 'vkcube-dx12-probe.exe',
-    category: 'windows',
-    categoryLabel: 'Windows PE · DX12',
-    runtimeLabel: 'Proton / VKD3D-Proton + DXVK',
+    category: 'vulkan',
+    categoryLabel: 'Windows PE64 · VKD3D-Proton',
+    runtimeLabel: 'Proton + VKD3D-Proton (Vulkan 1.3)',
     summary:
-      'Open-world AAA DirectX 12 title routed through Wine64/Proton with VKD3D-Proton shader translation and DXR11 flags.',
-    hwBadge: 'Real Vulkan 1.3+ GPU Required (AAA DX12)',
-    hwTone: 'warning',
-    hwNote:
-      'Honest hardware note: Executing vkcube-dx12-probe.exe at playable frame rates requires a real physical Vulkan 1.3+ discrete GPU with DX12/VKD3D-Proton support (software Lavapipe cannot run AAA DX12 titles).',
-    palette: ['#091020', '#162447', '#0ea5e9', '#fbbf24'],
-    artKind: 'cyberpunk',
-    monogram: 'VKD3D · DX12',
+      'Verifies DirectX 12 to Vulkan 1.3 shader translation, descriptor indexing, and Disposable MicroVM / sandbox staging via kira-ctl run-plan.',
+    hwReq: 'Requires physical Vulkan 1.3+ GPU, VKD3D-Proton, and Proton/Wine64 on host.',
+    palette: ['#091224', '#13274c', '#0284c7', '#38bdf8'],
+    artKind: 'vkd3d',
+    monogram: 'VKD3D · VK1.3',
     featured: true,
+    requires: ['gpu', 'vulkan', 'vkd3d', 'proton'],
   },
   {
-    id: 'vk_bench',
-    title: 'Vulkan Compute Benchmark',
-    subtitle: 'GPU Pipeline · Shader Cache Verification',
-    cardSubtitle: 'Action Adventure · DX12',
-    target: 'vulkan-compute-bench.exe',
-    category: 'windows',
-    categoryLabel: 'Windows PE · DX12',
-    runtimeLabel: 'Proton / VKD3D-Proton + DXVK',
+    id: 'dxvk-dx11',
+    title: 'DXVK GPL Pipeline Probe',
+    subtitle: 'DirectX 9/10/11 → Vulkan Graphics Pipeline Library',
+    cardSubtitle: 'Win64 PE · DXVK GPL',
+    target: 'dxvk-gpl-probe.exe',
+    category: 'dxvk',
+    categoryLabel: 'Windows PE64 · DXVK',
+    runtimeLabel: 'DXVK (GPL · tearFree · HDR)',
     summary:
-      'Next-gen AAA DirectX 12 workload staged for Win64 prefix isolation with ESYNC/FSYNC and NVAPI/Vulkan passthrough.',
-    hwBadge: 'Real Vulkan 1.3+ GPU Required (AAA DX12)',
-    hwTone: 'warning',
-    hwNote:
-      'Honest hardware note: AAA DirectX 12 execution requires a real physical Vulkan 1.3+ GPU (e.g., AMD RADV / NVIDIA / Intel Arc) and native VRAM; this plan verifies sandbox & runtime staging on the current host.',
-    palette: ['#1a0b2e', '#4c1d57', '#ec4899', '#fb923c'],
-    artKind: 'vice',
-    monogram: 'VICE · LEONIDA',
+      'Inspects DXVK Graphics Pipeline Library preflight quarantine, monotonic Vulkan syncobj support, and shader cache isolation.',
+    hwReq: 'Requires Vulkan ICD with Graphics Pipeline Library and DXVK libraries on host.',
+    palette: ['#081a24', '#0f3646', '#0d9488', '#2dd4bf'],
+    artKind: 'dxvk',
+    monogram: 'DXVK · GPL',
+    requires: ['gpu', 'vulkan', 'dxvk'],
   },
   {
-    id: 'elden-ring',
-    title: 'Elden Ring',
-    subtitle: 'Action RPG · The Lands Between',
-    cardSubtitle: 'DX12 Probe',
-    target: 'EldenRing.exe',
-    category: 'windows',
-    categoryLabel: 'Windows PE · DX12',
-    runtimeLabel: 'Proton / VKD3D-Proton + DXVK',
+    id: 'proton-win64',
+    title: 'Proton / Wine64 Prefix',
+    subtitle: 'Win64 ABI Isolation · ESYNC / FSYNC Prefix Staging',
+    cardSubtitle: 'Win64 PE · Proton / Wine',
+    target: 'kira-proton-probe.exe',
+    category: 'proton',
+    categoryLabel: 'Windows PE64 · Proton',
+    runtimeLabel: 'Proton / Wine64 + Seccomp-BPF',
     summary:
-      'DirectX 12 fantasy RPG running under Proton with pre-compiled VKD3D-Proton shader pipeline caching and FSYNC.',
-    hwBadge: 'Vulkan 1.3+ GPU Recommended',
-    hwTone: 'warning',
-    hwNote:
-      'Hardware note: Requires a Vulkan 1.3+ GPU with VKD3D-Proton shader pipeline library support for stutter-free frame pacing.',
-    palette: ['#0f0d0a', '#2c2214', '#b45309', '#facc15'],
-    artKind: 'elden',
-    monogram: 'LANDS BETWEEN',
+      'Plans isolated Win64 prefix creation with outbound-only Landlock network policy, RLIMIT_NOFILE cap, and vm.max_map_count verification.',
+    hwReq: 'Requires Proton or Wine64 runtime binary installed on host.',
+    palette: ['#18102b', '#2f1d54', '#7c3aed', '#c084fc'],
+    artKind: 'proton',
+    monogram: 'PROTON · WIN64',
+    requires: ['proton'],
   },
   {
-    id: 'hades2',
-    title: 'Hades II',
-    subtitle: 'Mythic Roguelike · Underworld',
-    cardSubtitle: 'Roguelike · DX11/Vulkan',
-    target: 'Hades2.exe',
-    category: 'windows',
-    categoryLabel: 'Windows PE · DX11',
-    runtimeLabel: 'Proton + DXVK (GPL)',
+    id: 'gamemode-sched',
+    title: 'GameMode & RT Scheduler',
+    subtitle: 'CPU Governor · I/O Priority · vm.max_map_count',
+    cardSubtitle: 'Kernel · GameMode Daemon',
+    target: '/system/bin/kira-run',
+    category: 'gamemode',
+    categoryLabel: 'KiraOS Native · GameMode',
+    runtimeLabel: 'GameMode + KiraOS Scheduler',
     summary:
-      'Fast-paced action roguelike translated via DXVK Graphics Pipeline Library with tear-free Wayland presentation.',
-    hwBadge: 'Integrated or Discrete Vulkan GPU',
-    hwTone: 'healthy',
-    hwNote:
-      'Hardware note: Runs cleanly on modern integrated or discrete Vulkan GPUs with DXVK GPL shader pre-caching.',
-    palette: ['#061518', '#0f3636', '#10b981', '#5eead4'],
-    artKind: 'hades',
-    monogram: 'CROSSROADS · II',
+      'Probes host GameMode daemon availability, CPU performance governor readiness, and kernel map-count limits for low-jitter frame pacing.',
+    hwReq: 'Requires GameMode daemon (gamemoded) and vm.max_map_count >= 1,048,576 on host.',
+    palette: ['#1c1408', '#3c290c', '#d97706', '#fbbf24'],
+    artKind: 'gamemode',
+    monogram: 'GAMEMODE · RT',
+    requires: ['gamemode'],
   },
   {
-    id: 'whatsapp',
-    title: 'WhatsApp',
-    subtitle: 'Encrypted Messaging · Android Container',
-    cardSubtitle: 'Android · Waydroid',
-    target: 'WhatsApp.apk',
+    id: 'wayland-vk',
+    title: 'Native Vulkan Wayland',
+    subtitle: 'Direct ELF64 Vulkan Swapchain & DRM Syncobj',
+    cardSubtitle: 'Linux ELF64 · Vulkan',
+    target: 'vkcube-wayland.elf',
+    category: 'vulkan',
+    categoryLabel: 'Linux ELF64 · Vulkan',
+    runtimeLabel: 'Native ELF64 + Wayland / DRM',
+    summary:
+      'Verifies direct native Vulkan presentation over kira-compositor Wayland surfaces with W^X clean memory enforcement.',
+    hwReq: 'Requires hardware Vulkan ICD and DRM/KMS GPU node (/dev/dri) on host.',
+    palette: ['#0a1628', '#153052', '#2563eb', '#60a5fa'],
+    artKind: 'wayland',
+    monogram: 'ELF64 · VULKAN',
+    requires: ['gpu', 'vulkan'],
+  },
+  {
+    id: 'waydroid-egl',
+    title: 'Android Waydroid EGL',
+    subtitle: 'ART Container · BinderFS & Wayland EGL Bridge',
+    cardSubtitle: 'Android APK · Waydroid',
+    target: 'kira-egl-probe.apk',
     category: 'android',
-    categoryLabel: 'Android APK · ART',
-    runtimeLabel: 'Waydroid / ART',
+    categoryLabel: 'Android APK · Waydroid ART',
+    runtimeLabel: 'Waydroid / ART + BinderFS',
     summary:
-      'Android package launched inside an isolated App-Zygote Waydroid container bridged to kira-compositor over Wayland.',
-    hwBadge: 'Waydroid Container + BinderFS / EGL',
-    hwTone: 'healthy',
-    hwNote:
-      'Hardware note: Requires kernel binderfs/ashmem support and a Waydroid image with EGL/Vulkan Wayland surface bridging; lightweight enough for integrated GPUs.',
-    palette: ['#061914', '#0b3b2e', '#059669', '#34d399'],
+      'Validates Android APK container launch plans with App-Zygote isolation, binderfs IPC, and Wayland EGL/Vulkan surface bridging.',
+    hwReq: 'Requires Waydroid container runtime and kernel binderfs support on host.',
+    palette: ['#071b16', '#0e3c30', '#059669', '#34d399'],
     artKind: 'android',
-    monogram: 'WAYDROID · ART',
-  },
-  {
-    id: 'youtube-pwa',
-    title: 'YouTube',
-    subtitle: '4K Cinema & Live Streams · Web App',
-    cardSubtitle: 'Web App · Ozone PWA',
-    target: 'YouTube.pwa',
-    category: 'pwa',
-    categoryLabel: 'Web App · Chromium PWA',
-    runtimeLabel: 'Chromium PWA',
-    summary:
-      'Isolated Chromium Ozone Wayland Progressive Web App with scoped profile directory, Landlock, and strict seccomp-BPF.',
-    hwBadge: 'Chromium Ozone · Hardware Decode Optional',
-    hwTone: 'accent',
-    hwNote:
-      'Hardware note: Runs smoothly on integrated or software GPUs; VA-API / Vulkan video decode is optional for 4K hardware acceleration.',
-    palette: ['#18080e', '#3f0e1d', '#be123c', '#fb7185'],
-    artKind: 'pwa',
-    monogram: 'OZONE · WAYLAND',
+    monogram: 'WAYDROID · EGL',
+    requires: ['gpu'],
   },
 ]);
 
-const COVER_CACHE = new Map();
-function getCoverArt(item, variant) {
+const ART_CACHE = new Map();
+function getProbeArt(item, variant) {
   const key = `${item.id}:${variant}`;
-  if (!COVER_CACHE.has(key)) {
-    COVER_CACHE.set(key, buildCoverArtUri(item, variant));
+  if (!ART_CACHE.has(key)) {
+    ART_CACHE.set(key, buildProbeArtUri(item, variant));
   }
-  return COVER_CACHE.get(key);
+  return ART_CACHE.get(key);
 }
 
 const GAMING_STYLES = `
@@ -264,16 +256,17 @@ const GAMING_STYLES = `
   box-sizing: border-box;
 }
 
-/* --- Serene Top Storefront Bar --- */
+/* --- Top Bar --- */
 .kira-store-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   padding: 12px 22px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(10, 14, 24, 0.72);
-  backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 14, 24, 0.76);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -291,9 +284,9 @@ const GAMING_STYLES = `
   border-radius: 9px;
   display: grid;
   place-items: center;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: rgba(241, 245, 249, 0.94);
+  background: linear-gradient(145deg, rgba(56, 189, 248, 0.22), rgba(139, 92, 246, 0.16));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(241, 245, 249, 0.96);
   flex-shrink: 0;
 }
 
@@ -303,6 +296,19 @@ const GAMING_STYLES = `
   font-weight: 600;
   letter-spacing: -0.02em;
   color: rgba(248, 250, 252, 0.96);
+}
+
+.kira-store-subtitle-tag {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.30);
 }
 
 .kira-store-nav {
@@ -333,7 +339,7 @@ const GAMING_STYLES = `
 }
 
 .kira-store-filter.is-active {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
 }
 
@@ -349,9 +355,9 @@ const GAMING_STYLES = `
   gap: 7px;
   padding: 6px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.045);
-  color: rgba(226, 232, 240, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(226, 232, 240, 0.9);
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -360,8 +366,8 @@ const GAMING_STYLES = `
 }
 
 .kira-store-runtime-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .kira-ready-dot {
@@ -384,15 +390,20 @@ const GAMING_STYLES = `
   box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
 }
 
-/* --- Main Scrollable Storefront Canvas --- */
+.kira-ready-dot.is-muted {
+  background: rgba(148, 163, 184, 0.65);
+  box-shadow: none;
+}
+
+/* --- Main Scrollable Canvas --- */
 .kira-store-main {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 22px 28px;
+  padding: 18px 22px 28px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
 .kira-store-main::-webkit-scrollbar {
@@ -408,21 +419,126 @@ const GAMING_STYLES = `
   background: transparent;
 }
 
+/* --- Live Probe Telemetry Strip (Vulkan / DXVK / Proton / GameMode) --- */
+.kira-probe-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 820px) {
+  .kira-probe-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .kira-probe-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.kira-probe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%),
+    rgba(15, 21, 38, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 8px 20px rgba(2, 6, 18, 0.28);
+  min-width: 0;
+}
+
+.kira-probe-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kira-probe-card-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(148, 163, 184, 0.84);
+}
+
+.kira-probe-card-value {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kira-probe-card-value.is-healthy {
+  color: #6ee7b7;
+}
+
+.kira-probe-card-value.is-warning {
+  color: #fcd34d;
+}
+
+.kira-probe-card-value.is-muted {
+  color: rgba(182, 195, 222, 0.74);
+}
+
+.kira-probe-card-detail {
+  font-size: 11px;
+  line-height: 1.35;
+  color: rgba(203, 213, 225, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Hardware Notice Banner when GPU/Stack Not Detected --- */
+.kira-hw-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  color: #fef3c7;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.kira-hw-banner[hidden] {
+  display: none;
+}
+
+.kira-hw-banner-text {
+  min-width: 0;
+}
+
 /* --- Top Hero Stage (.kira-store-hero) --- */
 .kira-store-hero {
   position: relative;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  min-height: 240px;
-  aspect-ratio: 21 / 9;
-  max-height: 310px;
+  min-height: 196px;
+  max-height: 248px;
   width: 100%;
   border-radius: 18px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   background: #0d1322;
-  box-shadow: 0 18px 42px rgba(2, 6, 18, 0.45);
+  box-shadow: 0 16px 38px rgba(2, 6, 18, 0.42);
   flex-shrink: 0;
 }
 
@@ -440,7 +556,6 @@ const GAMING_STYLES = `
   transform: scale(1.02);
 }
 
-/* 35% bottom scrim */
 .kira-store-hero-scrim {
   position: absolute;
   inset: 0;
@@ -448,8 +563,8 @@ const GAMING_STYLES = `
   background: linear-gradient(
     to top,
     rgba(6, 9, 18, 0.94) 0%,
-    rgba(6, 9, 18, 0.68) 18%,
-    rgba(6, 9, 18, 0) 35%
+    rgba(6, 9, 18, 0.64) 30%,
+    rgba(6, 9, 18, 0.08) 70%
   );
 }
 
@@ -460,28 +575,39 @@ const GAMING_STYLES = `
   align-items: flex-end;
   justify-content: space-between;
   gap: 18px;
-  padding: 20px 24px;
+  padding: 18px 22px;
   flex-wrap: wrap;
 }
 
 .kira-store-hero-copy {
   min-width: 0;
-  max-width: 560px;
+  max-width: 580px;
+}
+
+.kira-store-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+  margin-bottom: 4px;
 }
 
 .kira-store-hero-title {
   margin: 0;
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: -0.028em;
-  line-height: 1.12;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
   color: #ffffff;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
 }
 
 .kira-store-hero-subtitle {
-  margin: 6px 0 0;
-  font-size: 13px;
+  margin: 5px 0 0;
+  font-size: 12.5px;
   font-weight: 400;
   line-height: 1.4;
   color: rgba(226, 232, 240, 0.84);
@@ -498,13 +624,13 @@ const GAMING_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 22px;
+  padding: 9px 18px;
   border-radius: 999px;
   border: none;
   background: #f8fafc;
   color: #090d16;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
   cursor: pointer;
@@ -532,12 +658,12 @@ const GAMING_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 10px 14px;
+  padding: 9px 14px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.62);
   backdrop-filter: blur(12px);
-  color: rgba(248, 250, 252, 0.92);
+  color: rgba(248, 250, 252, 0.94);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
@@ -546,15 +672,15 @@ const GAMING_STYLES = `
 }
 
 .kira-store-info-btn:hover {
-  background: rgba(30, 41, 59, 0.78);
-  border-color: rgba(255, 255, 255, 0.34);
+  background: rgba(30, 41, 59, 0.82);
+  border-color: rgba(255, 255, 255, 0.36);
 }
 
-/* --- Portrait Capsule Grid (.kira-capsule-grid) --- */
+/* --- Runtime Probe Grid (.kira-capsule-grid preserved for security gate) --- */
 .kira-capsule-section {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .kira-capsule-header {
@@ -569,28 +695,30 @@ const GAMING_STYLES = `
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: rgba(241, 245, 249, 0.92);
+  color: rgba(241, 245, 249, 0.94);
 }
 
 .kira-capsule-count {
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.78);
+  color: rgba(148, 163, 184, 0.8);
 }
 
 .kira-capsule-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 14px;
 }
 
 .kira-capsule-card {
   position: relative;
-  aspect-ratio: 2 / 3;
-  border-radius: 14px;
+  aspect-ratio: 3 / 4;
+  border-radius: 16px;
   overflow: hidden;
   background: #101727;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 10px 24px rgba(2, 6, 18, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 10px 24px rgba(2, 6, 18, 0.34);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -602,14 +730,16 @@ const GAMING_STYLES = `
 
 .kira-capsule-card:hover {
   transform: translateY(-4px);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow: 0 18px 34px rgba(2, 6, 18, 0.5);
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 18px 34px rgba(2, 6, 18, 0.5);
 }
 
 .kira-capsule-card.is-selected {
-  border-color: rgba(56, 189, 248, 0.65);
+  border-color: rgba(56, 189, 248, 0.68);
   box-shadow:
-    0 0 0 1px rgba(56, 189, 248, 0.32),
+    0 0 0 1px rgba(56, 189, 248, 0.34),
     0 18px 36px rgba(2, 6, 18, 0.55);
 }
 
@@ -633,9 +763,9 @@ const GAMING_STYLES = `
   pointer-events: none;
   background: linear-gradient(
     to top,
-    rgba(6, 9, 18, 0.94) 0%,
-    rgba(6, 9, 18, 0.54) 24%,
-    rgba(6, 9, 18, 0) 46%
+    rgba(6, 9, 18, 0.96) 0%,
+    rgba(6, 9, 18, 0.64) 36%,
+    rgba(6, 9, 18, 0.08) 68%
   );
 }
 
@@ -647,14 +777,14 @@ const GAMING_STYLES = `
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(9, 13, 24, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(9, 13, 24, 0.64);
   backdrop-filter: blur(10px);
-  color: rgba(248, 250, 252, 0.9);
+  color: rgba(248, 250, 252, 0.92);
   display: grid;
   place-items: center;
   cursor: pointer;
-  opacity: 0.82;
+  opacity: 0.86;
   transition: opacity 150ms ease, background 150ms ease, transform 140ms ease;
 }
 
@@ -664,7 +794,7 @@ const GAMING_STYLES = `
 }
 
 .kira-capsule-info-btn:hover {
-  background: rgba(30, 41, 59, 0.9);
+  background: rgba(30, 41, 59, 0.92);
   transform: scale(1.06);
 }
 
@@ -674,7 +804,7 @@ const GAMING_STYLES = `
   padding: 12px 12px 13px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .kira-capsule-title-row {
@@ -686,7 +816,7 @@ const GAMING_STYLES = `
 
 .kira-capsule-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.25;
@@ -700,10 +830,29 @@ const GAMING_STYLES = `
   margin: 0;
   font-size: 11px;
   line-height: 1.3;
-  color: rgba(203, 213, 225, 0.72);
+  color: rgba(203, 213, 225, 0.78);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.kira-capsule-status {
+  margin-top: 2px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(203, 213, 225, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kira-capsule-status.is-healthy {
+  color: #6ee7b7;
+}
+
+.kira-capsule-status.is-warning {
+  color: #fcd34d;
 }
 
 /* --- Slide-Over Properties Drawer --- */
@@ -737,7 +886,7 @@ const GAMING_STYLES = `
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(440px, 94%);
+  width: min(460px, 94%);
   background: rgba(12, 17, 30, 0.96);
   backdrop-filter: blur(24px);
   border-left: 1px solid rgba(255, 255, 255, 0.12);
@@ -772,8 +921,8 @@ const GAMING_STYLES = `
 
 .kira-props-thumb {
   width: 38px;
-  height: 54px;
-  border-radius: 7px;
+  height: 50px;
+  border-radius: 8px;
   object-fit: cover;
   border: 1px solid rgba(255, 255, 255, 0.14);
   flex-shrink: 0;
@@ -847,7 +996,7 @@ const GAMING_STYLES = `
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(148, 163, 184, 0.76);
+  color: rgba(148, 163, 184, 0.78);
 }
 
 .kira-props-actions-row {
@@ -898,7 +1047,7 @@ const GAMING_STYLES = `
   margin: 0;
   font-size: 12.5px;
   line-height: 1.5;
-  color: rgba(214, 223, 242, 0.82);
+  color: rgba(214, 223, 242, 0.84);
 }
 
 .kira-props-callout {
@@ -952,7 +1101,7 @@ const GAMING_STYLES = `
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: rgba(148, 163, 184, 0.72);
+  color: rgba(148, 163, 184, 0.74);
   margin-bottom: 3px;
 }
 
@@ -977,7 +1126,7 @@ const GAMING_STYLES = `
 }
 
 .kira-props-v.is-muted {
-  color: rgba(182, 195, 222, 0.65);
+  color: rgba(182, 195, 222, 0.68);
 }
 
 .kira-props-env-list {
@@ -1037,15 +1186,6 @@ const GAMING_STYLES = `
   font-size: 12px;
 }
 
-.kira-props-status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: rgba(203, 213, 225, 0.82);
-}
-
 .kira-props-divider {
   height: 1px;
   background: rgba(255, 255, 255, 0.07);
@@ -1098,6 +1238,18 @@ function normalizeApi(api) {
       if (fallback && typeof fallback.status === 'function') return fallback.status();
       return fetchJson('/api/status');
     },
+    async gamingSummary() {
+      if (typeof api?.gaming === 'function') return api.gaming();
+      if (typeof fallback?.gaming === 'function') return fallback.gaming();
+      if (typeof fetch === 'function') {
+        try {
+          return await fetchJson('/api/gaming');
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
     async gamingEnv() {
       if (typeof api?.gamingEnv === 'function') return api.gamingEnv();
       if (typeof fallback?.gamingEnv === 'function') return fallback.gamingEnv();
@@ -1135,6 +1287,18 @@ function normalizeApi(api) {
         }
       }
       return initial;
+    },
+    async gamemodeStatus() {
+      if (typeof api?.gamemodeStatus === 'function') return api.gamemodeStatus();
+      if (typeof fallback?.gamemodeStatus === 'function') return fallback.gamemodeStatus();
+      if (typeof fetch === 'function') {
+        try {
+          return await fetchJson('/api/gamemode/status');
+        } catch {
+          return null;
+        }
+      }
+      return null;
     },
     async shaderCache() {
       if (typeof api?.shaderCache === 'function') return api.shaderCache();
@@ -1182,39 +1346,6 @@ function normalizeApi(api) {
       }
       return initial;
     },
-    async aiHealth() {
-      const initial =
-        typeof window !== 'undefined' && window.__KIRA_INITIAL_DATA?.aiHealth
-          ? window.__KIRA_INITIAL_DATA.aiHealth
-          : null;
-      if (typeof api?.aiHealth === 'function') {
-        try {
-          const res = await api.aiHealth();
-          if (res) return res;
-        } catch (err) {
-          if (initial) return initial;
-          throw err;
-        }
-      }
-      if (typeof fallback?.aiHealth === 'function') {
-        try {
-          const res = await fallback.aiHealth();
-          if (res) return res;
-        } catch (err) {
-          if (initial) return initial;
-          throw err;
-        }
-      }
-      if (typeof fetch === 'function') {
-        try {
-          return await fetchJson('/api/ai/health');
-        } catch (err) {
-          if (initial) return initial;
-          throw err;
-        }
-      }
-      return initial;
-    },
     async runPlan(target) {
       if (api && typeof api.runPlan === 'function') return api.runPlan(target);
       if (fallback && typeof fallback.runPlan === 'function') return fallback.runPlan(target);
@@ -1247,6 +1378,9 @@ function parseGamingEnv(data) {
     typeof env.has_proton === 'boolean' ||
     typeof env.has_wine === 'boolean' ||
     typeof env.has_vulkan === 'boolean' ||
+    typeof env.has_dxvk === 'boolean' ||
+    typeof env.has_vkd3d === 'boolean' ||
+    typeof env.has_gamemode === 'boolean' ||
     hasVmMaxMapCount;
 
   if (!hasFields) return null;
@@ -1265,6 +1399,42 @@ function parseGamingEnv(data) {
     vmMaxMapCount: hasVmMaxMapCount ? Number(rawVmMaxMapCount) : null,
     gamingMapCountOk: typeof rawGamingMapCountOk === 'boolean' ? rawGamingMapCountOk : null,
   };
+}
+
+function parseGamemodeStatus(data) {
+  if (!data || typeof data !== 'object') return null;
+  const gm =
+    (data.gamemode && typeof data.gamemode === 'object' ? data.gamemode : null) ||
+    (data.data && typeof data.data === 'object' ? data.data : null) ||
+    data;
+
+  const available =
+    typeof gm.available === 'boolean'
+      ? gm.available
+      : typeof gm.has_gamemode === 'boolean'
+        ? gm.has_gamemode
+        : typeof gm.installed === 'boolean'
+          ? gm.installed
+          : typeof gm.active === 'boolean'
+            ? gm.active
+            : null;
+
+  const active =
+    typeof gm.active === 'boolean'
+      ? gm.active
+      : typeof gm.running === 'boolean'
+        ? gm.running
+        : null;
+
+  const governor =
+    typeof gm.governor === 'string' && gm.governor.trim()
+      ? gm.governor.trim()
+      : typeof gm.cpu_governor === 'string' && gm.cpu_governor.trim()
+        ? gm.cpu_governor.trim()
+        : null;
+
+  if (available === null && active === null && !governor) return null;
+  return { available, active, governor };
 }
 
 function formatBytes(bytes) {
@@ -1295,31 +1465,19 @@ function parseShaderCache(data) {
     sc.total_bytes ?? sc.totalBytes ?? sc.size_bytes ?? sc.sizeBytes ?? sc.bytes;
   const totalBytes = rawBytes !== undefined && rawBytes !== null ? Number(rawBytes) : NaN;
 
-  let gameCount = null;
-  if (typeof sc.game_count === 'number') gameCount = sc.game_count;
-  else if (typeof sc.games_count === 'number') gameCount = sc.games_count;
-  else if (typeof sc.gameCount === 'number') gameCount = sc.gameCount;
-  else if (typeof sc.games === 'number') gameCount = sc.games;
-  else if (Array.isArray(sc.games)) gameCount = sc.games.length;
-  else if (typeof sc.entries === 'number') gameCount = sc.entries;
-  else if (Array.isArray(sc.entries)) gameCount = sc.entries.length;
-  else if (sc.game_count !== undefined && Number.isFinite(Number(sc.game_count))) {
-    gameCount = Number(sc.game_count);
-  }
+  let entryCount = null;
+  if (typeof sc.game_count === 'number') entryCount = sc.game_count;
+  else if (typeof sc.games_count === 'number') entryCount = sc.games_count;
+  else if (typeof sc.gameCount === 'number') entryCount = sc.gameCount;
+  else if (typeof sc.entries === 'number') entryCount = sc.entries;
+  else if (Array.isArray(sc.entries)) entryCount = sc.entries.length;
+  else if (Array.isArray(sc.games)) entryCount = sc.games.length;
 
-  if (data.ok === false && !Number.isFinite(totalBytes) && gameCount === null) {
-    return null;
-  }
-  if (!Number.isFinite(totalBytes) && gameCount === null) {
-    return null;
-  }
+  if (!Number.isFinite(totalBytes) && entryCount === null) return null;
 
   return {
-    gameCount: gameCount !== null && Number.isFinite(gameCount) ? Math.max(0, Math.round(gameCount)) : 0,
+    entryCount: entryCount !== null && Number.isFinite(entryCount) ? Math.max(0, Math.round(entryCount)) : 0,
     totalBytes: Number.isFinite(totalBytes) ? Math.max(0, totalBytes) : 0,
-    vkd3dBytes: Number.isFinite(Number(sc.vkd3d_bytes)) ? Number(sc.vkd3d_bytes) : null,
-    dxvkBytes: Number.isFinite(Number(sc.dxvk_bytes)) ? Number(sc.dxvk_bytes) : null,
-    mesaBytes: Number.isFinite(Number(sc.mesa_bytes)) ? Number(sc.mesa_bytes) : null,
     cacheDir: typeof sc.cache_dir === 'string' ? sc.cache_dir : typeof sc.path === 'string' ? sc.path : null,
   };
 }
@@ -1339,15 +1497,8 @@ function parseSandboxAudit(data) {
   const hasSeccomp = typeof audit.seccomp_available === 'boolean';
   const hasLandlock = typeof audit.landlock_supported === 'boolean';
   const hasUserns = typeof audit.unprivileged_userns === 'boolean';
-  const hasBlockedCounts =
-    audit.profile_seccomp_blocked_counts && typeof audit.profile_seccomp_blocked_counts === 'object';
 
-  if (data.ok === false && !hasSeccomp && !hasLandlock && !hasUserns && profiles.length === 0) {
-    return null;
-  }
-  if (!hasSeccomp && !hasLandlock && !hasUserns && profiles.length === 0 && !hasBlockedCounts) {
-    return null;
-  }
+  if (!hasSeccomp && !hasLandlock && !hasUserns && profiles.length === 0) return null;
 
   const activeProfile =
     typeof audit.active_profile === 'string' && audit.active_profile.trim()
@@ -1356,34 +1507,22 @@ function parseSandboxAudit(data) {
         ? 'gaming'
         : profiles[0] || 'gaming';
 
-  const blockedMap = hasBlockedCounts ? audit.profile_seccomp_blocked_counts : {};
-  const blockedRaw = blockedMap[activeProfile];
-  const gamingBlockedCount = Number.isFinite(Number(blockedRaw)) ? Number(blockedRaw) : null;
-
   return {
-    version: typeof audit.version === 'string' ? audit.version : null,
     activeProfile,
     profiles,
     seccompAvailable: hasSeccomp ? audit.seccomp_available : null,
-    seccompMode: Number.isFinite(Number(audit.seccomp_mode)) ? Number(audit.seccomp_mode) : null,
     landlockSupported: hasLandlock ? audit.landlock_supported : null,
     landlockAbi: Number.isFinite(Number(audit.landlock_abi)) ? Number(audit.landlock_abi) : null,
     unprivilegedUserns: hasUserns ? audit.unprivileged_userns : null,
     rlimitNofileCap: Number.isFinite(Number(audit.rlimit_nofile_cap))
       ? Number(audit.rlimit_nofile_cap)
       : null,
-    rlimitCoreZero: typeof audit.rlimit_core_zero === 'boolean' ? audit.rlimit_core_zero : null,
     vmMaxMapCount:
       (audit.vm_max_map_count ?? audit.vmMaxMapCount) !== undefined &&
       (audit.vm_max_map_count ?? audit.vmMaxMapCount) !== null &&
       Number.isFinite(Number(audit.vm_max_map_count ?? audit.vmMaxMapCount))
         ? Number(audit.vm_max_map_count ?? audit.vmMaxMapCount)
         : null,
-    gamingMapCountOk:
-      typeof (audit.gaming_map_count_ok ?? audit.gamingMapCountOk) === 'boolean'
-        ? (audit.gaming_map_count_ok ?? audit.gamingMapCountOk)
-        : null,
-    gamingBlockedCount,
   };
 }
 
@@ -1401,9 +1540,6 @@ function parseSandboxCheck(data) {
   const rawNofile = chk.rlimit_nofile ?? chk.rlimitNofile;
   const hasNofile =
     rawNofile !== undefined && rawNofile !== null && Number.isFinite(Number(rawNofile));
-  const rawCore = chk.rlimit_core ?? chk.rlimitCore;
-  const hasCore =
-    rawCore !== undefined && rawCore !== null && Number.isFinite(Number(rawCore));
   const rawLandlockAbi = chk.landlock_abi ?? chk.landlockAbi;
   const hasLandlockAbi =
     rawLandlockAbi !== undefined &&
@@ -1411,84 +1547,20 @@ function parseSandboxCheck(data) {
     Number.isFinite(Number(rawLandlockAbi));
   const rawLandlockEnforced = chk.landlock_enforced ?? chk.landlockEnforced;
   const hasLandlockEnforced = typeof rawLandlockEnforced === 'boolean';
-  const hasDegraded = typeof chk.degraded === 'boolean';
-  const rawRequireLandlock = chk.require_landlock ?? chk.requireLandlock;
   const profile =
     typeof chk.profile === 'string' && chk.profile.trim() ? chk.profile.trim() : null;
 
-  if (
-    !hasSeccomp &&
-    !hasReady &&
-    !hasNofile &&
-    !hasLandlockAbi &&
-    !hasLandlockEnforced &&
-    !hasDegraded &&
-    !profile
-  ) {
+  if (!hasSeccomp && !hasReady && !hasNofile && !hasLandlockAbi && !hasLandlockEnforced && !profile) {
     return null;
   }
 
   return {
-    version: typeof chk.version === 'string' ? chk.version : null,
     profile,
     landlockAbi: hasLandlockAbi ? Number(rawLandlockAbi) : null,
     landlockEnforced: hasLandlockEnforced ? rawLandlockEnforced : null,
-    degraded: hasDegraded ? chk.degraded : null,
-    requireLandlock: typeof rawRequireLandlock === 'boolean' ? rawRequireLandlock : null,
     seccompAvailable: hasSeccomp ? chk.seccomp_available : null,
     rlimitNofile: hasNofile ? Number(rawNofile) : null,
-    rlimitCore: hasCore ? Number(rawCore) : null,
     ready: hasReady ? chk.ready : null,
-  };
-}
-
-function parseAiHealth(data) {
-  if (!data || typeof data !== 'object') return null;
-  const ah =
-    (data.aiHealth && typeof data.aiHealth === 'object' ? data.aiHealth : null) ||
-    (data.ai_health && typeof data.ai_health === 'object' ? data.ai_health : null) ||
-    (data.data && typeof data.data === 'object' ? data.data : null) ||
-    data;
-
-  const rawMcpVersion = ah.mcp_version ?? ah.mcpVersion;
-  const mcpVersion =
-    rawMcpVersion !== undefined && rawMcpVersion !== null && Number.isFinite(Number(rawMcpVersion))
-      ? Number(rawMcpVersion)
-      : null;
-
-  let toolCount = null;
-  const rawToolCount = ah.tool_count ?? ah.toolCount;
-  if (rawToolCount !== undefined && rawToolCount !== null && Number.isFinite(Number(rawToolCount))) {
-    toolCount = Math.max(0, Math.round(Number(rawToolCount)));
-  } else if (Array.isArray(ah.tools)) {
-    toolCount = ah.tools.length;
-  }
-
-  const ggufParser =
-    typeof ah.gguf_parser === 'string'
-      ? ah.gguf_parser
-      : typeof ah.ggufParser === 'string'
-        ? ah.ggufParser
-        : null;
-  const ipcHardening =
-    typeof ah.ipc_hardening === 'string'
-      ? ah.ipc_hardening
-      : typeof ah.ipcHardening === 'string'
-        ? ah.ipcHardening
-        : null;
-  const ok = typeof ah.ok === 'boolean' ? ah.ok : typeof data.ok === 'boolean' ? data.ok : null;
-
-  if (mcpVersion === null && toolCount === null && !ggufParser && !ipcHardening) {
-    return null;
-  }
-
-  return {
-    ok: ok !== false,
-    version: typeof ah.version === 'string' ? ah.version : null,
-    mcpVersion: mcpVersion ?? 2,
-    toolCount,
-    ggufParser,
-    ipcHardening,
   };
 }
 
@@ -1496,13 +1568,7 @@ function formatGamingNetPolicy(rawPolicy) {
   const raw = typeof rawPolicy === 'string' ? rawPolicy.trim() : '';
   if (!raw) return 'Outbound-Only (Inbound Denied)';
   const lower = raw.toLowerCase();
-  if (lower.includes('disabled')) {
-    return 'Outbound-Only (Inbound Denied)';
-  }
-  if (
-    lower.includes('outbound') &&
-    (lower.includes('inbound') || lower.includes('bind') || lower.includes('denied'))
-  ) {
+  if (lower.includes('disabled') || (lower.includes('outbound') && (lower.includes('inbound') || lower.includes('denied')))) {
     return 'Outbound-Only (Inbound Denied)';
   }
   return raw;
@@ -1613,7 +1679,6 @@ function parseGamingReadiness(data) {
   if (!hasAny) return null;
 
   return {
-    version: typeof gr.version === 'string' ? gr.version : null,
     gamingEnv: parsedEnv,
     profileName:
       typeof rawProfile?.name === 'string' && rawProfile.name.trim()
@@ -1622,9 +1687,6 @@ function parseGamingReadiness(data) {
     landlockNetPolicyRaw: typeof rawNetPolicy === 'string' ? rawNetPolicy.trim() : null,
     landlockNetPolicyLabel: formatGamingNetPolicy(rawNetPolicy),
     rlimitNofileCap,
-    driAccess: typeof rawProfile?.dri_access === 'boolean' ? rawProfile.dri_access : null,
-    shaderCacheAccess:
-      typeof rawProfile?.shader_cache_access === 'boolean' ? rawProfile.shader_cache_access : null,
     vmMaxMapCount,
     gamingMapCountOk,
     dxvkPreflightQuarantine: preflightQuarantine,
@@ -1634,57 +1696,103 @@ function parseGamingReadiness(data) {
   };
 }
 
-function parseStatusTelemetry(data, gamingEnvData = null) {
+/**
+ * Parses live host telemetry without fabricating GPU names or device classes.
+ * When GPU hardware or Vulkan ICDs are absent, preferredName/preferredClass remain null.
+ */
+function parseStatusTelemetry(statusData, gamingEnvData = null, gamemodeData = null) {
   const gamingEnv = parseGamingEnv(gamingEnvData);
-  const icds = Array.isArray(data?.vulkan?.icds)
-    ? data.vulkan.icds
-    : Array.isArray(data?.icds)
-      ? data.icds
+  const gamemode = parseGamemodeStatus(gamemodeData);
+  const icds = Array.isArray(statusData?.vulkan?.icds)
+    ? statusData.vulkan.icds
+    : Array.isArray(statusData?.icds)
+      ? statusData.icds
       : [];
 
   const preferredObj = icds.find((item) => item && item.preferred) || icds[0] || null;
 
-  const preferredName =
-    data?.vulkan?.preferred ||
-    data?.vulkan_preferred ||
+  const rawPreferredName =
+    statusData?.vulkan?.preferred ||
+    statusData?.vulkan_preferred ||
     preferredObj?.name ||
-    'AMD_RADV';
+    null;
 
   const icdCount =
     typeof gamingEnv?.vulkanIcds === 'number'
       ? gamingEnv.vulkanIcds
-      : typeof data?.vulkan?.count === 'number'
-        ? data.vulkan.count
-        : typeof data?.vulkan_count === 'number'
-          ? data.vulkan_count
+      : typeof statusData?.vulkan?.count === 'number'
+        ? statusData.vulkan.count
+        : typeof statusData?.vulkan_count === 'number'
+          ? statusData.vulkan_count
           : icds.length;
 
-  const kernel = data?.kernel || data?.nativeTelemetry?.kernel || 'Linux x86_64';
+  const gpuCount =
+    typeof gamingEnv?.gpuCount === 'number'
+      ? gamingEnv.gpuCount
+      : typeof statusData?.gpu_count === 'number'
+        ? statusData.gpu_count
+        : null;
+
+  const hasVulkan =
+    gamingEnv?.hasVulkan !== null && gamingEnv?.hasVulkan !== undefined
+      ? gamingEnv.hasVulkan
+      : icdCount > 0;
+
+  const hasHwVulkan =
+    gamingEnv?.hasHwVulkan !== null && gamingEnv?.hasHwVulkan !== undefined
+      ? gamingEnv.hasHwVulkan
+      : gpuCount !== null
+        ? gpuCount > 0 && hasVulkan
+        : null;
+
+  const preferredName =
+    rawPreferredName && String(rawPreferredName).trim() && (icdCount > 0 || hasVulkan)
+      ? String(rawPreferredName).trim()
+      : null;
+
+  const preferredClass =
+    preferredObj?.deviceClass || preferredObj?.class || null;
+
+  const kernel =
+    statusData?.kernel || statusData?.nativeTelemetry?.kernel || null;
   const wxClean =
-    typeof data?.wx_clean === 'boolean'
-      ? data.wx_clean
-      : String(data?.wx?.status || '').toUpperCase() === 'CLEAN';
+    typeof statusData?.wx_clean === 'boolean'
+      ? statusData.wx_clean
+      : String(statusData?.wx?.status || '').toUpperCase() === 'CLEAN';
+
+  const hasGamemode =
+    gamemode?.available !== null && gamemode?.available !== undefined
+      ? gamemode.available
+      : gamingEnv?.hasGamemode ?? null;
 
   return {
-    gpuCount: gamingEnv?.gpuCount ?? null,
+    gpuCount,
     icdCount,
     preferredName,
-    preferredApi: preferredObj?.apiVersion || preferredObj?.api || '1.3+',
-    preferredClass: preferredObj?.deviceClass || preferredObj?.class || 'DISCRETE',
+    preferredApi: preferredObj?.apiVersion || preferredObj?.api || null,
+    preferredClass,
     icds,
     kernel,
     wxClean,
-    hasVulkan: gamingEnv?.hasVulkan ?? icdCount > 0,
-    hasHwVulkan: gamingEnv?.hasHwVulkan ?? null,
+    hasVulkan,
+    hasHwVulkan,
     hasProton: gamingEnv?.hasProton ?? null,
     hasWine: gamingEnv?.hasWine ?? null,
     hasDxvk: gamingEnv?.hasDxvk ?? null,
     hasVkd3d: gamingEnv?.hasVkd3d ?? null,
-    hasGamemode: gamingEnv?.hasGamemode ?? null,
+    hasGamemode,
+    gamemodeActive: gamemode?.active ?? null,
+    gamemodeGovernor: gamemode?.governor ?? null,
     vmMaxMapCount: gamingEnv?.vmMaxMapCount ?? null,
     gamingMapCountOk: gamingEnv?.gamingMapCountOk ?? null,
-    gamingEnvLive: Boolean(gamingEnv),
+    gamingEnvLive: Boolean(gamingEnv || gamemode),
   };
+}
+
+function formatBoolProbe(val) {
+  if (val === true) return { text: 'Detected', cls: 'is-healthy' };
+  if (val === false) return { text: NOT_DETECTED_LABEL, cls: 'is-warning' };
+  return { text: NOT_DETECTED_LABEL, cls: 'is-muted' };
 }
 
 export function createGamingApp(api) {
@@ -1695,7 +1803,7 @@ export function createGamingApp(api) {
   root.className = 'kira-gaming-app';
   root.setAttribute('data-app', 'gaming');
 
-  const featuredDefault = CATALOG_ITEMS.find((item) => item.featured) || CATALOG_ITEMS[0];
+  const featuredDefault = RUNTIME_PROBES.find((item) => item.featured) || RUNTIME_PROBES[0];
 
   const state = {
     filter: 'all',
@@ -1706,21 +1814,13 @@ export function createGamingApp(api) {
     statusError: null,
     telemetry: null,
     shaderCache: null,
-    shaderCacheError: null,
     sandboxAudit: null,
-    sandboxAuditError: null,
     sandboxCheck: parseSandboxCheck(
       typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.sandboxCheck : null
     ),
-    sandboxCheckError: null,
-    aiHealth: parseAiHealth(
-      typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.aiHealth : null
-    ),
-    aiHealthError: null,
     gamingReadiness: parseGamingReadiness(
       typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.gamingReadiness : null
     ),
-    gamingReadinessError: null,
     planLoading: false,
     planError: null,
     planResult: null,
@@ -1741,34 +1841,47 @@ export function createGamingApp(api) {
           </svg>
         </div>
         <h2 class="kira-store-title">KiraGameCenter</h2>
+        <span class="kira-store-subtitle-tag">Runtime Console</span>
       </div>
 
-      <nav class="kira-store-nav" role="tablist" aria-label="Library filter">
-        <button type="button" class="kira-store-filter is-active" data-filter="all">All</button>
-        <button type="button" class="kira-store-filter" data-filter="windows">Windows</button>
+      <nav class="kira-store-nav" role="tablist" aria-label="Runtime probe filter">
+        <button type="button" class="kira-store-filter is-active" data-filter="all">All Probes</button>
+        <button type="button" class="kira-store-filter" data-filter="vulkan">Vulkan</button>
+        <button type="button" class="kira-store-filter" data-filter="dxvk">DXVK</button>
+        <button type="button" class="kira-store-filter" data-filter="proton">Proton</button>
+        <button type="button" class="kira-store-filter" data-filter="gamemode">GameMode</button>
         <button type="button" class="kira-store-filter" data-filter="android">Android</button>
-        <button type="button" class="kira-store-filter" data-filter="pwa">Web Apps</button>
       </nav>
 
       <div class="kira-store-topbar-actions">
         <button
           type="button"
           class="kira-store-runtime-btn"
+          data-action="refresh-status"
+          title="Re-probe live host Vulkan, DXVK, Proton &amp; GameMode telemetry"
+        >
+          ↻ Probe Host
+        </button>
+        <button
+          type="button"
+          class="kira-store-runtime-btn"
           data-action="open-system-properties"
-          title="Open Runtime, GPU &amp; Compatibility Properties"
+          title="Open Host GPU, Vulkan, DXVK, Proton &amp; Sandbox Telemetry"
         >
           <span class="kira-ready-dot" data-role="topbar-dot" aria-hidden="true"></span>
-          <span data-role="topbar-status">Runtime</span>
+          <span data-role="topbar-status">Probing…</span>
         </button>
       </div>
     </header>
 
     <main class="kira-store-main">
-      <section class="kira-store-hero" data-role="hero-stage" aria-label="Featured Title"></section>
+      <section class="kira-probe-strip" data-role="probe-strip" aria-label="Live Host Gaming Telemetry"></section>
+      <div class="kira-hw-banner" data-role="hw-banner" hidden></div>
+      <section class="kira-store-hero" data-role="hero-stage" aria-label="Selected Runtime Probe"></section>
 
-      <section class="kira-capsule-section" aria-label="Library">
+      <section class="kira-capsule-section" aria-label="Verified Runtime Probes">
         <div class="kira-capsule-header">
-          <h3 class="kira-capsule-heading">Library</h3>
+          <h3 class="kira-capsule-heading">Verified Runtime Probes</h3>
           <span class="kira-capsule-count" data-role="catalog-count"></span>
         </div>
         <div class="kira-capsule-grid" data-role="catalog-grid"></div>
@@ -1777,7 +1890,7 @@ export function createGamingApp(api) {
 
     <div class="kira-props-overlay" data-role="props-overlay" aria-hidden="true">
       <div class="kira-props-backdrop" data-action="close-properties"></div>
-      <aside class="kira-props-drawer" role="dialog" aria-modal="true" aria-label="Title Properties &amp; Runtime Details">
+      <aside class="kira-props-drawer" role="dialog" aria-modal="true" aria-label="Runtime Probe &amp; Host Telemetry">
         <div class="kira-props-head">
           <div class="kira-props-head-info" data-role="props-head-info"></div>
           <button type="button" class="kira-props-close" data-action="close-properties" aria-label="Close Properties">
@@ -1791,6 +1904,8 @@ export function createGamingApp(api) {
 
   const topbarDot = root.querySelector('[data-role="topbar-dot"]');
   const topbarStatus = root.querySelector('[data-role="topbar-status"]');
+  const probeStrip = root.querySelector('[data-role="probe-strip"]');
+  const hwBanner = root.querySelector('[data-role="hw-banner"]');
   const heroStage = root.querySelector('[data-role="hero-stage"]');
   const catalogCountEl = root.querySelector('[data-role="catalog-count"]');
   const catalogGrid = root.querySelector('[data-role="catalog-grid"]');
@@ -1800,63 +1915,202 @@ export function createGamingApp(api) {
   const filterButtons = Array.from(root.querySelectorAll('[data-filter]'));
 
   function getItemById(id) {
-    return CATALOG_ITEMS.find((entry) => entry.id === id) || featuredDefault;
+    return RUNTIME_PROBES.find((entry) => entry.id === id) || featuredDefault;
   }
 
+  /**
+   * Computes honest readiness state for each runtime probe based on live host telemetry.
+   */
   function getItemReadyState(item) {
     const t = state.telemetry;
-    if (item.category === 'windows') {
-      if (t && (t.hasProton === true || t.hasWine === true) && t.hasVulkan) {
-        return { tone: '', label: 'Ready · Proton/Vulkan detected' };
-      }
-      if (state.statusError) {
-        return { tone: 'is-warning', label: 'Telemetry offline · Check Properties' };
-      }
-      return { tone: 'is-warning', label: item.hwBadge };
+    if (state.statusLoading && !t) {
+      return { tone: 'is-accent', label: 'Probing host…', shortLabel: 'Probing…', statusCls: '' };
     }
-    if (item.category === 'android') {
-      return { tone: '', label: 'Ready · Waydroid / ART container' };
+    if (state.statusError && !t) {
+      return { tone: 'is-warning', label: 'Bridge offline', shortLabel: 'Bridge offline', statusCls: 'is-warning' };
     }
-    return { tone: 'is-accent', label: 'Ready · Chromium Ozone Wayland' };
+    if (!t) {
+      return { tone: 'is-muted', label: NOT_DETECTED_LABEL, shortLabel: NOT_DETECTED_LABEL, statusCls: 'is-warning' };
+    }
+
+    const missing = [];
+    for (const req of item.requires || []) {
+      if (req === 'gpu' && (!t.gpuCount || t.gpuCount <= 0) && t.hasHwVulkan !== true) {
+        missing.push('GPU');
+      } else if (req === 'vulkan' && !t.hasVulkan) {
+        missing.push('Vulkan');
+      } else if (req === 'vkd3d' && t.hasVkd3d !== true) {
+        missing.push('VKD3D');
+      } else if (req === 'dxvk' && t.hasDxvk !== true) {
+        missing.push('DXVK');
+      } else if (req === 'proton' && t.hasProton !== true && t.hasWine !== true) {
+        missing.push('Proton/Wine');
+      } else if (req === 'gamemode' && t.hasGamemode !== true) {
+        missing.push('GameMode');
+      }
+    }
+
+    if (missing.length === 0) {
+      return {
+        tone: '',
+        label: 'Detected on host · Ready to plan',
+        shortLabel: 'Detected on host',
+        statusCls: 'is-healthy',
+      };
+    }
+
+    return {
+      tone: 'is-warning',
+      label: `${NOT_DETECTED_LABEL} (${missing.join(', ')})`,
+      shortLabel: NOT_DETECTED_LABEL,
+      statusCls: 'is-warning',
+    };
   }
 
   function renderTopbarStatus() {
     if (state.destroyed || !topbarDot || !topbarStatus) return;
-    topbarDot.classList.remove('is-warning', 'is-accent');
-    if (state.statusError) {
+    topbarDot.classList.remove('is-warning', 'is-accent', 'is-muted');
+    if (state.statusError && !state.telemetry) {
       topbarDot.classList.add('is-warning');
-      topbarStatus.textContent = 'Runtime Degraded';
+      topbarStatus.textContent = 'Bridge Standby';
       return;
     }
     if (state.statusLoading && !state.telemetry) {
       topbarDot.classList.add('is-accent');
-      topbarStatus.textContent = 'Syncing…';
+      topbarStatus.textContent = 'Probing host…';
       return;
     }
     const t = state.telemetry;
-    if (t && t.preferredName) {
+    if (t && t.gpuCount > 0 && t.preferredName) {
       topbarStatus.textContent = t.preferredName;
+    } else if (t && t.hasVulkan && t.preferredName) {
+      topbarDot.classList.add('is-warning');
+      topbarStatus.textContent = `${t.preferredName} (No HW GPU)`;
     } else {
-      topbarStatus.textContent = 'Runtime';
+      topbarDot.classList.add('is-warning');
+      topbarStatus.textContent = 'GPU: Not detected on host';
+    }
+  }
+
+  function renderProbeStrip() {
+    if (state.destroyed || !probeStrip) return;
+    const t = state.telemetry;
+    const gr = state.gamingReadiness;
+
+    const gpuDetected = Boolean(t && ((typeof t.gpuCount === 'number' && t.gpuCount > 0) || t.hasHwVulkan === true));
+    const vulkanValue = state.statusLoading && !t
+      ? 'Probing…'
+      : gpuDetected
+        ? t.preferredName || `${t.gpuCount} GPU${t.gpuCount === 1 ? '' : 's'} detected`
+        : NOT_DETECTED_LABEL;
+    const vulkanCls = state.statusLoading && !t ? 'is-muted' : gpuDetected ? 'is-healthy' : 'is-warning';
+    const vulkanDot = state.statusLoading && !t ? 'is-accent' : gpuDetected ? '' : 'is-warning';
+    const vulkanDetail = t
+      ? t.icdCount > 0
+        ? `${t.gpuCount ?? 0} GPU · ${t.icdCount} Vulkan ICD${t.icdCount === 1 ? '' : 's'}${t.preferredName ? ` (${t.preferredName})` : ''}`
+        : `${t.gpuCount ?? 0} GPU · 0 Vulkan ICDs on host`
+      : 'Awaiting /api/status & /api/gaming-env';
+
+    const dxvkDetected = Boolean(t && (t.hasDxvk === true || t.hasVkd3d === true));
+    const dxvkValue = state.statusLoading && !t
+      ? 'Probing…'
+      : dxvkDetected
+        ? [t.hasDxvk ? 'DXVK' : null, t.hasVkd3d ? 'VKD3D' : null].filter(Boolean).join(' + ')
+        : NOT_DETECTED_LABEL;
+    const dxvkCls = state.statusLoading && !t ? 'is-muted' : dxvkDetected ? 'is-healthy' : 'is-warning';
+    const dxvkDot = state.statusLoading && !t ? 'is-accent' : dxvkDetected ? '' : 'is-warning';
+    const dxvkDetail = gr
+      ? `Keys: ${gr.dxvkKeysLabel} · syncobj ${gr.vulkanSyncobjMonotonic === false ? 'Check' : 'Monotonic'}`
+      : 'DXVK & VKD3D-Proton host probe';
+
+    const protonDetected = Boolean(t && (t.hasProton === true || t.hasWine === true));
+    const protonValue = state.statusLoading && !t
+      ? 'Probing…'
+      : protonDetected
+        ? [t.hasProton ? 'Proton' : null, t.hasWine ? 'Wine64' : null].filter(Boolean).join(' / ')
+        : NOT_DETECTED_LABEL;
+    const protonCls = state.statusLoading && !t ? 'is-muted' : protonDetected ? 'is-healthy' : 'is-warning';
+    const protonDot = state.statusLoading && !t ? 'is-accent' : protonDetected ? '' : 'is-warning';
+    const protonDetail = t
+      ? `Proton: ${t.hasProton === true ? 'Ready' : 'Absent'} · Wine: ${t.hasWine === true ? 'Ready' : 'Absent'}`
+      : 'Win64 translation layer probe';
+
+    const gmDetected = Boolean(t && t.hasGamemode === true);
+    const gmValue = state.statusLoading && !t
+      ? 'Probing…'
+      : gmDetected
+        ? t.gamemodeActive
+          ? 'Active'
+          : 'Detected'
+        : NOT_DETECTED_LABEL;
+    const gmCls = state.statusLoading && !t ? 'is-muted' : gmDetected ? 'is-healthy' : 'is-warning';
+    const gmDot = state.statusLoading && !t ? 'is-accent' : gmDetected ? '' : 'is-warning';
+    const vmMapCount = gr?.vmMaxMapCount ?? t?.vmMaxMapCount ?? state.sandboxAudit?.vmMaxMapCount ?? null;
+    const gmDetail = vmMapCount !== null
+      ? `vm.max_map_count ${Number(vmMapCount).toLocaleString('en-US')}${t?.gamemodeGovernor ? ` · ${t.gamemodeGovernor}` : ''}`
+      : t?.gamemodeGovernor
+        ? `Governor: ${t.gamemodeGovernor}`
+        : 'Host GameMode & kernel limits';
+
+    const cards = [
+      { label: 'GPU & Vulkan', value: vulkanValue, cls: vulkanCls, dot: vulkanDot, detail: vulkanDetail },
+      { label: 'DXVK / VKD3D', value: dxvkValue, cls: dxvkCls, dot: dxvkDot, detail: dxvkDetail },
+      { label: 'Proton / Wine64', value: protonValue, cls: protonCls, dot: protonDot, detail: protonDetail },
+      { label: 'GameMode', value: gmValue, cls: gmCls, dot: gmDot, detail: gmDetail },
+    ];
+
+    probeStrip.innerHTML = cards
+      .map(
+        (c) => `
+          <div class="kira-probe-card">
+            <div class="kira-probe-card-head">
+              <span class="kira-probe-card-label">${escapeHtml(c.label)}</span>
+              <span class="kira-ready-dot${c.dot ? ` ${c.dot}` : ''}" aria-hidden="true"></span>
+            </div>
+            <div class="kira-probe-card-value ${c.cls}" title="${escapeHtml(c.value)}">${escapeHtml(c.value)}</div>
+            <div class="kira-probe-card-detail" title="${escapeHtml(c.detail)}">${escapeHtml(c.detail)}</div>
+          </div>
+        `
+      )
+      .join('');
+
+    if (hwBanner) {
+      const noHwGpu = Boolean(t && (!t.gpuCount || t.gpuCount <= 0) && t.hasHwVulkan !== true);
+      if (noHwGpu) {
+        hwBanner.hidden = false;
+        hwBanner.innerHTML = `
+          <div class="kira-hw-banner-text">
+            <strong>Hardware GPU: ${NOT_DETECTED_LABEL}.</strong>
+            No discrete or integrated Vulkan GPU node was detected on this host. KiraGameCenter will still inspect live <code>kira-ctl run-plan</code> sandbox &amp; compatibility configurations honestly without simulating frame rates.
+          </div>
+        `;
+      } else {
+        hwBanner.hidden = true;
+      }
     }
   }
 
   function renderHero() {
     if (state.destroyed || !heroStage) return;
     const item = getItemById(state.featuredItemId);
+    const ready = getItemReadyState(item);
     const isBusy = state.planLoading && state.planTargetId === item.id;
 
     heroStage.innerHTML = `
       <img
         class="kira-store-hero-art"
-        src="${getCoverArt(item, 'hero')}"
-        alt="${escapeHtml(item.title)} cover art"
+        src="${getProbeArt(item, 'hero')}"
+        alt="${escapeHtml(item.title)} technical diagram"
         loading="lazy"
         decoding="async"
       />
       <div class="kira-store-hero-scrim" aria-hidden="true"></div>
       <div class="kira-store-hero-content">
         <div class="kira-store-hero-copy">
+          <div class="kira-store-hero-kicker">
+            <span class="kira-ready-dot${ready.tone ? ` ${ready.tone}` : ''}" aria-hidden="true"></span>
+            <span>${escapeHtml(item.categoryLabel)} · ${escapeHtml(ready.shortLabel)}</span>
+          </div>
           <h1 class="kira-store-hero-title">${escapeHtml(item.title)}</h1>
           <p class="kira-store-hero-subtitle">${escapeHtml(item.subtitle)}</p>
         </div>
@@ -1864,23 +2118,23 @@ export function createGamingApp(api) {
           <button
             type="button"
             class="kira-store-play-btn"
-            data-action="play-title"
+            data-action="inspect-plan"
             data-item-id="${escapeHtml(item.id)}"
             ${isBusy ? 'disabled' : ''}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <polygon points="6,4 20,12 6,20"></polygon>
             </svg>
-            <span>${isBusy ? 'Preparing…' : 'Play'}</span>
+            <span>${isBusy ? 'Probing…' : 'Run Plan Probe'}</span>
           </button>
           <button
             type="button"
             class="kira-store-info-btn"
             data-action="open-properties"
             data-item-id="${escapeHtml(item.id)}"
-            title="View Proton, DXVK, Shader &amp; Sandbox Properties"
+            title="Inspect Host Telemetry, Shader Cache &amp; Sandbox Profile"
           >
-            Properties
+            Host Telemetry
           </button>
         </div>
       </div>
@@ -1891,11 +2145,11 @@ export function createGamingApp(api) {
     if (state.destroyed || !catalogGrid) return;
     const visible =
       state.filter === 'all'
-        ? CATALOG_ITEMS
-        : CATALOG_ITEMS.filter((item) => item.category === state.filter);
+        ? RUNTIME_PROBES
+        : RUNTIME_PROBES.filter((item) => item.category === state.filter);
 
     if (catalogCountEl) {
-      catalogCountEl.textContent = `${visible.length} ${visible.length === 1 ? 'title' : 'titles'}`;
+      catalogCountEl.textContent = `${visible.length} ${visible.length === 1 ? 'probe' : 'probes'}`;
     }
 
     catalogGrid.innerHTML = visible
@@ -1912,8 +2166,8 @@ export function createGamingApp(api) {
           >
             <img
               class="kira-capsule-art"
-              src="${getCoverArt(item, 'portrait')}"
-              alt="${escapeHtml(item.title)} portrait cover art"
+              src="${getProbeArt(item, 'portrait')}"
+              alt="${escapeHtml(item.title)} probe card"
               loading="lazy"
               decoding="async"
             />
@@ -1923,8 +2177,8 @@ export function createGamingApp(api) {
               class="kira-capsule-info-btn"
               data-action="open-properties"
               data-item-id="${escapeHtml(item.id)}"
-              aria-label="Properties for ${escapeHtml(item.title)}"
-              title="Properties &amp; Runtime Details"
+              aria-label="Inspect ${escapeHtml(item.title)}"
+              title="Run Plan &amp; Host Telemetry"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="9"></circle>
@@ -1942,6 +2196,7 @@ export function createGamingApp(api) {
                 <h4 class="kira-capsule-title">${escapeHtml(item.title)}</h4>
               </div>
               <p class="kira-capsule-subtitle">${escapeHtml(item.cardSubtitle)}</p>
+              <div class="kira-capsule-status${ready.statusCls ? ` ${ready.statusCls}` : ''}">${escapeHtml(ready.shortLabel)}</div>
             </div>
           </article>
         `;
@@ -1956,17 +2211,17 @@ export function createGamingApp(api) {
     propsOverlay.setAttribute('aria-hidden', state.drawerOpen ? 'false' : 'true');
 
     const item = getItemById(state.selectedItemId);
+    const ready = getItemReadyState(item);
     const t = state.telemetry;
     const sc = state.shaderCache;
     const sa = state.sandboxAudit;
     const chk = state.sandboxCheck;
-    const ah = state.aiHealth;
     const gr = state.gamingReadiness;
 
     propsHeadInfo.innerHTML = `
       <img
         class="kira-props-thumb"
-        src="${getCoverArt(item, 'portrait')}"
+        src="${getProbeArt(item, 'portrait')}"
         alt="${escapeHtml(item.title)}"
         loading="lazy"
       />
@@ -1976,7 +2231,6 @@ export function createGamingApp(api) {
       </div>
     `;
 
-    // Build Run-Plan block
     let runPlanHtml = '';
     const hasPlanForItem = state.planTargetId === item.id;
     if (state.planLoading && hasPlanForItem) {
@@ -2068,58 +2322,66 @@ export function createGamingApp(api) {
       `;
     }
 
-    // Build Host Telemetry / Proton / DXVK / Shader / Sandbox section
     const gpuText =
-      t && typeof t.gpuCount === 'number'
+      t && typeof t.gpuCount === 'number' && t.gpuCount > 0
         ? `${t.gpuCount} detected`
-        : state.statusError
-          ? 'Unavailable'
-          : '—';
-    const icdText = t ? `${t.preferredName} (${t.icdCount} ICDs)` : state.statusError ? 'Fallback' : 'Syncing…';
-    const protonText =
-      t?.hasProton === true ? 'Ready' : t?.hasProton === false ? 'Not Installed' : '—';
-    const wineText =
-      t?.hasWine === true ? 'Ready' : t?.hasWine === false ? 'Not Installed' : '—';
+        : NOT_DETECTED_LABEL;
+    const gpuCls = t && typeof t.gpuCount === 'number' && t.gpuCount > 0 ? 'is-healthy' : 'is-warning';
+
+    const icdText =
+      t && t.preferredName
+        ? `${t.preferredName} (${t.icdCount} ICD${t.icdCount === 1 ? '' : 's'})`
+        : NOT_DETECTED_LABEL;
+    const icdCls = t && t.preferredName ? 'is-accent' : 'is-warning';
+
+    const protonInfo = formatBoolProbe(t?.hasProton);
+    const wineInfo = formatBoolProbe(t?.hasWine);
+    const dxvkInfo = formatBoolProbe(t?.hasDxvk);
+    const vkd3dInfo = formatBoolProbe(t?.hasVkd3d);
+    const gamemodeInfo = formatBoolProbe(t?.hasGamemode);
 
     const shaderText = sc
-      ? `${sc.gameCount} ${sc.gameCount === 1 ? 'game' : 'games'} · ${formatBytes(sc.totalBytes)}`
+      ? `${sc.entryCount} ${sc.entryCount === 1 ? 'entry' : 'entries'} · ${formatBytes(sc.totalBytes)}`
       : state.statusLoading
-        ? 'Syncing…'
-        : 'Standby';
+        ? 'Probing…'
+        : NOT_DETECTED_LABEL;
 
     const activeProfile = sa?.activeProfile || chk?.profile || 'gaming';
     const seccompAvail = chk?.seccompAvailable ?? sa?.seccompAvailable ?? null;
-    const landlockEnforced = chk?.landlockEnforced ?? (sa?.landlockAbi !== null && sa?.landlockAbi !== undefined ? sa.landlockAbi >= 0 : sa?.landlockSupported ?? null);
+    const landlockEnforced =
+      chk?.landlockEnforced ??
+      (sa?.landlockAbi !== null && sa?.landlockAbi !== undefined ? sa.landlockAbi >= 0 : sa?.landlockSupported ?? null);
     const sandboxMech =
       seccompAvail && landlockEnforced
         ? 'Seccomp + Landlock'
         : seccompAvail
-          ? 'Seccomp'
+          ? 'Seccomp-BPF'
           : landlockEnforced
-            ? 'Landlock'
+            ? 'Landlock LSM'
             : sa || chk
-              ? 'Basic'
+              ? 'Basic Namespaces'
               : 'Standby';
 
     const netPolicy = gr
       ? formatGamingNetPolicy(gr.landlockNetPolicyRaw || gr.landlockNetPolicyLabel)
       : 'Outbound-Only (Inbound Denied)';
 
-    const nofileCap = gr?.rlimitNofileCap ?? sa?.rlimitNofileCap ?? chk?.rlimitNofile ?? 524288;
-    const nofileLabel = nofileCap < 0 ? 'Unlimited' : Number(nofileCap).toLocaleString('en-US');
+    const nofileCap = gr?.rlimitNofileCap ?? sa?.rlimitNofileCap ?? chk?.rlimitNofile ?? null;
+    const nofileLabel =
+      nofileCap === null ? '—' : nofileCap < 0 ? 'Unlimited' : Number(nofileCap).toLocaleString('en-US');
     const vmMaxMap = gr?.vmMaxMapCount ?? t?.vmMaxMapCount ?? sa?.vmMaxMapCount ?? null;
     const mapLabel = vmMaxMap !== null ? Number(vmMaxMap).toLocaleString('en-US') : '—';
 
     const dxvkKeys = gr?.dxvkKeysLabel || 'GPL · tearFree · HDR';
-    const dxvkQuarantine = gr ? gr.dxvkPreflightQuarantine !== false : true;
-    const syncobjOk = gr ? gr.vulkanSyncobjMonotonic !== false : true;
-    const dxvkSummary = `${dxvkQuarantine ? 'Quarantine On' : 'Unverified'} (${dxvkKeys}) · syncobj ${syncobjOk ? 'Monotonic' : 'Check'}`;
-
-    const aiSummary = ah
-      ? `KiraMCP v${ah.mcpVersion}${ah.toolCount !== null ? ` · ${ah.toolCount} tools` : ''}`
-      : 'Standby';
+    const dxvkQuarantine = gr ? gr.dxvkPreflightQuarantine !== false : null;
+    const syncobjOk = gr ? gr.vulkanSyncobjMonotonic !== false : null;
+    const dxvkSummary =
+      gr
+        ? `${dxvkQuarantine ? 'Quarantine On' : 'Unverified'} (${dxvkKeys}) · syncobj ${syncobjOk ? 'Monotonic' : 'Check'}`
+        : NOT_DETECTED_LABEL;
 
     const isBusy = state.planLoading && state.planTargetId === item.id;
+    const calloutTone = ready.tone === '' ? 'healthy' : 'warning';
 
     propsBody.innerHTML = `
       <div class="kira-props-section">
@@ -2128,11 +2390,11 @@ export function createGamingApp(api) {
           <button
             type="button"
             class="kira-props-btn is-primary"
-            data-action="play-title"
+            data-action="inspect-plan"
             data-item-id="${escapeHtml(item.id)}"
             ${isBusy ? 'disabled' : ''}
           >
-            ${isBusy ? 'Inspecting Plan…' : 'Play / Run Plan'}
+            ${isBusy ? 'Inspecting Plan…' : 'Run Plan Probe'}
           </button>
           <button
             type="button"
@@ -2140,13 +2402,13 @@ export function createGamingApp(api) {
             data-action="refresh-status"
             ${state.statusLoading ? 'disabled' : ''}
           >
-            ${state.statusLoading ? 'Syncing…' : '↻ Refresh Telemetry'}
+            ${state.statusLoading ? 'Probing…' : '↻ Refresh Telemetry'}
           </button>
         </div>
       </div>
 
-      <div class="kira-props-callout" data-tone="${escapeHtml(item.hwTone)}">
-        <strong>${escapeHtml(item.hwBadge)}:</strong> ${escapeHtml(item.hwNote)}
+      <div class="kira-props-callout" data-tone="${calloutTone}">
+        <strong>Host Probe Status: ${escapeHtml(ready.label)}.</strong> ${escapeHtml(item.hwReq)}
       </div>
 
       <div class="kira-props-section">
@@ -2157,27 +2419,43 @@ export function createGamingApp(api) {
       <div class="kira-props-divider"></div>
 
       <div class="kira-props-section">
-        <h4 class="kira-props-section-title">Host Runtime, Proton &amp; Shaders</h4>
+        <h4 class="kira-props-section-title">Live Host Telemetry (Vulkan · DXVK · Proton · GameMode)</h4>
         <div class="kira-props-kv-grid">
           <div class="kira-props-kv">
-            <div class="kira-props-k">GPUs</div>
-            <div class="kira-props-v${t && t.gpuCount > 0 ? ' is-healthy' : ''}" data-role="gpu-count">${escapeHtml(gpuText)}</div>
+            <div class="kira-props-k">Hardware GPUs</div>
+            <div class="kira-props-v ${gpuCls}" data-role="gpu-count">${escapeHtml(gpuText)}</div>
           </div>
           <div class="kira-props-kv">
             <div class="kira-props-k">Vulkan ICD</div>
-            <div class="kira-props-v is-accent" data-role="preferred-icd">${escapeHtml(icdText)}</div>
+            <div class="kira-props-v ${icdCls}" data-role="preferred-icd">${escapeHtml(icdText)}</div>
           </div>
           <div class="kira-props-kv">
             <div class="kira-props-k">Proton</div>
-            <div class="kira-props-v${t?.hasProton === true ? ' is-healthy' : t?.hasProton === false ? ' is-warning' : ' is-muted'}" data-role="proton-status">${escapeHtml(protonText)}</div>
+            <div class="kira-props-v ${protonInfo.cls}" data-role="proton-status">${escapeHtml(protonInfo.text)}</div>
           </div>
           <div class="kira-props-kv">
-            <div class="kira-props-k">Wine</div>
-            <div class="kira-props-v${t?.hasWine === true ? ' is-healthy' : t?.hasWine === false ? ' is-warning' : ' is-muted'}" data-role="wine-status">${escapeHtml(wineText)}</div>
+            <div class="kira-props-k">Wine64</div>
+            <div class="kira-props-v ${wineInfo.cls}" data-role="wine-status">${escapeHtml(wineInfo.text)}</div>
+          </div>
+          <div class="kira-props-kv">
+            <div class="kira-props-k">DXVK</div>
+            <div class="kira-props-v ${dxvkInfo.cls}" data-role="dxvk-status">${escapeHtml(dxvkInfo.text)}</div>
+          </div>
+          <div class="kira-props-kv">
+            <div class="kira-props-k">VKD3D-Proton</div>
+            <div class="kira-props-v ${vkd3dInfo.cls}" data-role="vkd3d-status">${escapeHtml(vkd3dInfo.text)}</div>
+          </div>
+          <div class="kira-props-kv">
+            <div class="kira-props-k">GameMode</div>
+            <div class="kira-props-v ${gamemodeInfo.cls}" data-role="gamemode-status">${escapeHtml(gamemodeInfo.text)}</div>
+          </div>
+          <div class="kira-props-kv">
+            <div class="kira-props-k">Kernel</div>
+            <div class="kira-props-v" data-role="kernel-label">${escapeHtml(t?.kernel || NOT_DETECTED_LABEL)}</div>
           </div>
           <div class="kira-props-kv is-wide" data-role="shader-pill">
             <div class="kira-props-k">VKD3D / DXVK / Mesa Shader Cache</div>
-            <div class="kira-props-v is-accent">${escapeHtml(shaderText)}</div>
+            <div class="kira-props-v ${sc ? 'is-accent' : 'is-muted'}">${escapeHtml(shaderText)}</div>
           </div>
           <div class="kira-props-kv is-wide" data-role="gaming-dxvk-pill">
             <div class="kira-props-k">DXVK &amp; Vulkan Sync</div>
@@ -2195,14 +2473,6 @@ export function createGamingApp(api) {
             <div class="kira-props-k">Kernel Limits</div>
             <div class="kira-props-v">NOFILE ${escapeHtml(nofileLabel)} · vm.max_map_count ${escapeHtml(mapLabel)}</div>
           </div>
-          <div class="kira-props-kv">
-            <div class="kira-props-k">Kernel</div>
-            <div class="kira-props-v" data-role="kernel-label">${escapeHtml(t?.kernel || 'Linux x86_64')}</div>
-          </div>
-          <div class="kira-props-kv" data-role="ai-health-pill">
-            <div class="kira-props-k">KiraAI Companion</div>
-            <div class="kira-props-v is-accent">${escapeHtml(aiSummary)}</div>
-          </div>
         </div>
       </div>
     `;
@@ -2210,6 +2480,7 @@ export function createGamingApp(api) {
 
   function renderAll() {
     renderTopbarStatus();
+    renderProbeStrip();
     renderHero();
     renderCatalog();
     renderPropertiesDrawer();
@@ -2218,129 +2489,76 @@ export function createGamingApp(api) {
   async function loadStatus() {
     state.statusLoading = true;
     state.statusError = null;
-    state.shaderCacheError = null;
-    state.sandboxAuditError = null;
-    state.sandboxCheckError = null;
-    state.aiHealthError = null;
-    state.gamingReadinessError = null;
     renderTopbarStatus();
+    renderProbeStrip();
     if (state.drawerOpen) renderPropertiesDrawer();
 
     try {
       const [
         statusRes,
+        gamingSummaryRes,
         gamingEnvRes,
+        gamingReadinessRes,
+        gamemodeRes,
         shaderCacheRes,
         sandboxAuditRes,
         sandboxCheckRes,
-        aiHealthRes,
-        gamingReadinessRes,
       ] = await Promise.allSettled([
         client.status(),
+        client.gamingSummary(),
         client.gamingEnv(),
+        client.gamingReadiness(),
+        client.gamemodeStatus(),
         client.shaderCache(),
         client.sandboxAudit(),
         client.sandboxCheck('gaming'),
-        client.aiHealth(),
-        client.gamingReadiness(),
       ]);
       if (state.destroyed) return;
 
       const statusData = statusRes.status === 'fulfilled' ? statusRes.value : null;
+      const gamingSummaryData = gamingSummaryRes.status === 'fulfilled' ? gamingSummaryRes.value : null;
       const gamingEnvData = gamingEnvRes.status === 'fulfilled' ? gamingEnvRes.value : null;
+      const gamingReadinessData =
+        gamingReadinessRes.status === 'fulfilled' ? gamingReadinessRes.value : null;
+      const gamemodeData = gamemodeRes.status === 'fulfilled' ? gamemodeRes.value : null;
       const shaderCacheData = shaderCacheRes.status === 'fulfilled' ? shaderCacheRes.value : null;
       const sandboxAuditData = sandboxAuditRes.status === 'fulfilled' ? sandboxAuditRes.value : null;
       const sandboxCheckData = sandboxCheckRes.status === 'fulfilled' ? sandboxCheckRes.value : null;
-      const aiHealthData = aiHealthRes.status === 'fulfilled' ? aiHealthRes.value : null;
-      const gamingReadinessData =
-        gamingReadinessRes.status === 'fulfilled' ? gamingReadinessRes.value : null;
 
-      const parsedShader = parseShaderCache(shaderCacheData);
-      if (parsedShader) {
-        state.shaderCache = parsedShader;
-      } else {
-        state.shaderCache = null;
-        if (shaderCacheRes.status === 'rejected') {
-          const sErr = shaderCacheRes.reason;
-          state.shaderCacheError = sErr instanceof Error ? sErr.message : String(sErr || 'Unavailable');
-        } else if (shaderCacheData && shaderCacheData.error) {
-          state.shaderCacheError = String(shaderCacheData.error);
-        }
-      }
-
-      const parsedSandbox = parseSandboxAudit(sandboxAuditData);
-      if (parsedSandbox) {
-        state.sandboxAudit = parsedSandbox;
-      } else {
-        state.sandboxAudit = null;
-        if (sandboxAuditRes.status === 'rejected') {
-          const saErr = sandboxAuditRes.reason;
-          state.sandboxAuditError = saErr instanceof Error ? saErr.message : String(saErr || 'Unavailable');
-        } else if (sandboxAuditData && sandboxAuditData.error) {
-          state.sandboxAuditError = String(sandboxAuditData.error);
-        }
-      }
+      state.shaderCache = parseShaderCache(shaderCacheData);
+      state.sandboxAudit = parseSandboxAudit(sandboxAuditData);
 
       const fallbackSandboxCheck =
         typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.sandboxCheck : null;
-      const parsedSandboxCheck =
+      state.sandboxCheck =
         parseSandboxCheck(sandboxCheckData) || parseSandboxCheck(fallbackSandboxCheck);
-      if (parsedSandboxCheck) {
-        state.sandboxCheck = parsedSandboxCheck;
-      } else {
-        state.sandboxCheck = null;
-        if (sandboxCheckRes.status === 'rejected') {
-          const scErr = sandboxCheckRes.reason;
-          state.sandboxCheckError = scErr instanceof Error ? scErr.message : String(scErr || 'Unavailable');
-        } else if (sandboxCheckData && sandboxCheckData.error) {
-          state.sandboxCheckError = String(sandboxCheckData.error);
-        }
-      }
-
-      const fallbackAiHealth =
-        typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.aiHealth : null;
-      const parsedAiHealth = parseAiHealth(aiHealthData) || parseAiHealth(fallbackAiHealth);
-      if (parsedAiHealth) {
-        state.aiHealth = parsedAiHealth;
-      } else {
-        state.aiHealth = null;
-        if (aiHealthRes.status === 'rejected') {
-          const ahErr = aiHealthRes.reason;
-          state.aiHealthError = ahErr instanceof Error ? ahErr.message : String(ahErr || 'Unavailable');
-        } else if (aiHealthData && aiHealthData.error) {
-          state.aiHealthError = String(aiHealthData.error);
-        }
-      }
 
       const fallbackGamingReadiness =
         typeof window !== 'undefined' ? window.__KIRA_INITIAL_DATA?.gamingReadiness : null;
-      const parsedGamingReadiness =
-        parseGamingReadiness(gamingReadinessData) || parseGamingReadiness(fallbackGamingReadiness);
-      if (parsedGamingReadiness) {
-        state.gamingReadiness = parsedGamingReadiness;
-      } else {
-        state.gamingReadiness = null;
-        if (gamingReadinessRes.status === 'rejected') {
-          const grErr = gamingReadinessRes.reason;
-          state.gamingReadinessError =
-            grErr instanceof Error ? grErr.message : String(grErr || 'Unavailable');
-        } else if (gamingReadinessData && gamingReadinessData.error) {
-          state.gamingReadinessError = String(gamingReadinessData.error);
-        }
-      }
+      state.gamingReadiness =
+        parseGamingReadiness(gamingReadinessData) ||
+        parseGamingReadiness(gamingSummaryData) ||
+        parseGamingReadiness(fallbackGamingReadiness);
 
       const effectiveGamingEnvData =
         gamingEnvData ||
+        (gamingSummaryData && typeof gamingSummaryData === 'object'
+          ? gamingSummaryData.gaming_env || gamingSummaryData.gamingEnv || gamingSummaryData
+          : null) ||
         (gamingReadinessData && typeof gamingReadinessData === 'object'
           ? gamingReadinessData.gaming_env || gamingReadinessData.gamingEnv || null
           : null);
 
-      if (!statusData && !effectiveGamingEnvData) {
+      if (!statusData && !effectiveGamingEnvData && !gamemodeData) {
         const err = statusRes.reason || gamingEnvRes.reason;
         throw err instanceof Error ? err : new Error(String(err || 'Telemetry unavailable'));
       }
 
-      state.telemetry = parseStatusTelemetry(statusData || {}, effectiveGamingEnvData);
+      state.telemetry = parseStatusTelemetry(
+        statusData || {},
+        effectiveGamingEnvData,
+        gamemodeData
+      );
     } catch (err) {
       if (state.destroyed) return;
       state.statusError = err?.message || String(err);
@@ -2351,7 +2569,7 @@ export function createGamingApp(api) {
   }
 
   async function inspectItem(itemId, { openDrawer = true } = {}) {
-    const item = CATALOG_ITEMS.find((entry) => entry.id === itemId);
+    const item = RUNTIME_PROBES.find((entry) => entry.id === itemId);
     if (!item) return;
 
     state.selectedItemId = item.id;
@@ -2409,7 +2627,7 @@ export function createGamingApp(api) {
     } else if (action === 'close-properties') {
       state.drawerOpen = false;
       renderPropertiesDrawer();
-    } else if (action === 'play-title') {
+    } else if (action === 'inspect-plan') {
       const itemId = actionEl.getAttribute('data-item-id') || state.featuredItemId;
       inspectItem(itemId, { openDrawer: true });
     } else if (action === 'select-title') {

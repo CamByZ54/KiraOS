@@ -301,6 +301,7 @@ export const APP_SPECS = [
     title: 'KiraOS Universal Hub',
     icon: 'hub',
     pinned: true,
+    keywords: ['hub', 'universal', 'launcher', 'apps', 'overview'],
     defaultBounds: { x: 28, y: 124, width: 912, height: 404 },
     mount: (container, ctx) => mountElementApp(createHubApp, container, ctx),
   },
@@ -309,6 +310,7 @@ export const APP_SPECS = [
     title: 'KiraTerminal (Live)',
     icon: 'terminal',
     pinned: true,
+    keywords: ['terminal', 'shell', 'console', 'cli', 'bash', 'kira-ctl'],
     defaultBounds: { x: 28, y: 544, width: 1032, height: 404 },
     mount: (container, ctx) => mountElementApp(createTerminalApp, container, ctx),
   },
@@ -317,6 +319,7 @@ export const APP_SPECS = [
     title: 'KiraSystemMonitor',
     icon: 'sysmon',
     pinned: true,
+    keywords: ['sysmon', 'monitor', 'cpu', 'ram', 'memory', 'telemetry', 'metrics'],
     defaultBounds: { x: 1080, y: 544, width: 812, height: 404 },
     mount: (container, ctx) => mountElementApp(createSysMonApp, container, ctx),
   },
@@ -325,6 +328,7 @@ export const APP_SPECS = [
     title: 'KiraFiles',
     icon: 'files',
     pinned: true,
+    keywords: ['files', 'explorer', 'finder', 'folders', 'workspace'],
     defaultBounds: { x: 960, y: 124, width: 932, height: 404 },
     mount: (container, ctx) => mountElementApp(createFilesApp, container, ctx),
   },
@@ -333,6 +337,7 @@ export const APP_SPECS = [
     title: 'KiraGameCenter',
     icon: 'gaming',
     pinned: true,
+    keywords: ['gaming', 'games', 'vulkan', 'dx12', 'shader', 'fps'],
     defaultBounds: { x: 72, y: 148, width: 910, height: 780 },
     mount: (container, ctx) => mountElementApp(createGamingApp, container, ctx),
   },
@@ -341,6 +346,7 @@ export const APP_SPECS = [
     title: 'KiraSettings',
     icon: 'settings',
     pinned: true,
+    keywords: ['settings', 'preferences', 'theme', 'display', 'audio', 'system'],
     defaultBounds: { x: 1002, y: 148, width: 846, height: 780 },
     mount: (container, ctx) => mountElementApp(createSettingsApp, container, ctx),
   },
@@ -349,6 +355,7 @@ export const APP_SPECS = [
     title: 'KiraServices',
     icon: 'services',
     pinned: true,
+    keywords: ['services', 'daemons', 'supervisor', 'kira-init', 'systemd'],
     defaultBounds: { x: 28, y: 544, width: 1032, height: 404 },
     mount: (container, ctx) => mountElementApp(createServicesApp, container, ctx),
   },
@@ -360,6 +367,536 @@ const APPS_VIEW_LAYOUT = [
   { id: 'services', bounds: { x: 40, y: 544, width: 910, height: 404 } },
   { id: 'gaming', bounds: { x: 970, y: 544, width: 910, height: 404 } },
 ];
+
+/**
+ * Lightweight fuzzy subsequence scorer for instant Spotlight ranking.
+ * Rewards exact prefixes, word-boundary hits, and contiguous runs.
+ */
+function fuzzyScore(rawQuery, rawTarget) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return 1;
+  const t = String(rawTarget || '').toLowerCase();
+  if (!t) return 0;
+  if (t === q) return 1000;
+  if (t.startsWith(q)) return 850 - Math.min(200, t.length - q.length);
+
+  const subIdx = t.indexOf(q);
+  if (subIdx !== -1) {
+    const atBoundary = subIdx === 0 || /[\s._:/(-]/.test(t[subIdx - 1]);
+    return (atBoundary ? 680 : 540) - Math.min(120, subIdx * 4);
+  }
+
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti += 1) {
+    if (t[ti] === q[qi]) {
+      streak += 1;
+      const atBoundary = ti === 0 || /[\s._:/(-]/.test(t[ti - 1]);
+      score += 18 + streak * 10 + (atBoundary ? 24 : 0);
+      qi += 1;
+    } else {
+      streak = 0;
+    }
+  }
+  return qi === q.length ? score : 0;
+}
+
+/**
+ * Centered Liquid Glass Spotlight Overlay (Cmd+K / Ctrl+K / Alt+Space).
+ * Provides instant keyboard navigation (ArrowUp/ArrowDown/Enter/Shift+Enter/Escape),
+ * live fuzzy search across apps + system commands + KiraAI prompt handoff.
+ */
+function initSpotlightOverlay({ wm, openWindow }) {
+  if (document.getElementById('kira-spotlight-overlay')) {
+    return window.KiraSpotlightOverlay || null;
+  }
+
+  const overlay = document.createElement('div');
+  overlay.id = 'kira-spotlight-overlay';
+  overlay.className = 'w42-spotlight-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'KiraOS Spotlight Search');
+  overlay.setAttribute('aria-hidden', 'true');
+
+  const modal = document.createElement('div');
+  modal.className = 'w42-spotlight-modal';
+
+  const inputRow = document.createElement('div');
+  inputRow.className = 'w42-spotlight-input-row';
+
+  const icon = document.createElement('span');
+  icon.className = 'w42-spotlight-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML =
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+
+  const input = document.createElement('input');
+  input.type = 'search';
+  input.id = 'kira-spotlight-input';
+  input.className = 'w42-spotlight-input';
+  input.placeholder = 'Search apps, system commands, or ask KiraAI...';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-controls', 'kira-spotlight-results');
+
+  const shortcutPill = document.createElement('span');
+  shortcutPill.className = 'w42-spotlight-kbd';
+  shortcutPill.textContent = 'Esc';
+
+  inputRow.appendChild(icon);
+  inputRow.appendChild(input);
+  inputRow.appendChild(shortcutPill);
+
+  const resultsEl = document.createElement('div');
+  resultsEl.id = 'kira-spotlight-results';
+  resultsEl.className = 'w42-spotlight-results';
+  resultsEl.setAttribute('role', 'listbox');
+
+  const responseBox = document.createElement('div');
+  responseBox.className = 'w42-spotlight-response';
+  responseBox.hidden = true;
+
+  const responseHead = document.createElement('div');
+  responseHead.className = 'w42-spotlight-response-head';
+
+  const responseBody = document.createElement('pre');
+  responseBody.className = 'w42-spotlight-response-body';
+
+  responseBox.appendChild(responseHead);
+  responseBox.appendChild(responseBody);
+
+  const footer = document.createElement('div');
+  footer.className = 'w42-spotlight-footer';
+  footer.innerHTML =
+    '<span class="w42-spotlight-hints"><span class="w42-spotlight-kbd">↑↓</span> Navigate <span class="w42-spotlight-kbd">↵</span> Run <span class="w42-spotlight-kbd">⇧↵</span> Ask KiraAI</span><span>KiraOS v0.1.0-alpha</span>';
+
+  modal.appendChild(inputRow);
+  modal.appendChild(resultsEl);
+  modal.appendChild(responseBox);
+  modal.appendChild(footer);
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  let isOpen = false;
+  let activeIndex = 0;
+  let currentItems = [];
+  let previousFocus = null;
+
+  function showResponse(title, text) {
+    responseHead.textContent = title;
+    responseBody.textContent = text;
+    responseBox.hidden = false;
+  }
+
+  function clearResponse() {
+    responseBox.hidden = true;
+    responseHead.textContent = '';
+    responseBody.textContent = '';
+  }
+
+  async function runKiraAIPrompt(promptText) {
+    const cleanPrompt = String(promptText || '').trim();
+    if (!cleanPrompt) return;
+    const t0 = performance.now();
+    showResponse('KiraAI · Thinking...', `Querying KiraAI: "${cleanPrompt}"`);
+    try {
+      const res = await api.ai(cleanPrompt);
+      const elapsed = Math.round(performance.now() - t0);
+      const output =
+        res?.response ||
+        res?.answer ||
+        res?.text ||
+        res?.output ||
+        res?.stdout ||
+        JSON.stringify(res, null, 2);
+      showResponse(`KiraAI · ${elapsed} ms`, String(output).trim() || 'Done.');
+    } catch (err) {
+      showResponse(
+        'KiraAI · Offline Fallback',
+        `Could not reach /api/ai (${err?.message || 'bridge offline'}). Prompt queued: "${cleanPrompt}"`
+      );
+    }
+  }
+
+  function buildSystemCommands() {
+    return [
+      {
+        id: 'cmd-status',
+        kind: 'cmd',
+        tag: 'Command',
+        title: 'System Status',
+        subtitle: 'Live host CPU, RAM, kernel & Vulkan telemetry (/api/status)',
+        keywords: ['status', 'cpu', 'ram', 'memory', 'kernel', 'vulkan', 'uptime', 'sys.status'],
+        run: async () => {
+          showResponse('System Status · Fetching...', 'Querying /api/status...');
+          try {
+            const s = await api.status();
+            const parts = [
+              `Release : ${s.release || 'KiraOS v0.1.0-alpha'}`,
+              `Kernel  : ${s.kernel || 'Linux'}`,
+              `CPUs    : ${s.cpus ?? 'n/a'}`,
+              `RAM     : ${s.ram?.gib ? `${s.ram.gib} GiB` : 'n/a'}`,
+              `Vulkan  : ${s.vulkan?.count ?? 0} ICD(s)${s.vulkan?.preferred ? ` (${s.vulkan.preferred})` : ''}`,
+              `W^X     : ${s.wx?.status || 'UNKNOWN'}`,
+            ];
+            showResponse('System Status · Live (/api/status)', parts.join('\n'));
+          } catch (err) {
+            showResponse('System Status · Error', err?.message || 'Unable to query /api/status');
+          }
+        },
+      },
+      {
+        id: 'cmd-security',
+        kind: 'cmd',
+        tag: 'Command',
+        title: 'Security Audit',
+        subtitle: 'Run live kernel & W^X hardening audit (/api/security)',
+        keywords: ['security', 'audit', 'hardening', 'sandbox', 'wx', 'secgate'],
+        run: async () => {
+          showResponse('Security Audit · Running...', 'Querying /api/security...');
+          try {
+            const sec = await api.security();
+            showResponse(
+              `Security Audit · ${sec.summary || (sec.ok ? 'PASS' : 'CHECK')}`,
+              sec.raw ? String(sec.raw).trim().slice(0, 1200) : JSON.stringify(sec, null, 2)
+            );
+          } catch (err) {
+            showResponse('Security Audit · Error', err?.message || 'Unable to query /api/security');
+          }
+        },
+      },
+      {
+        id: 'cmd-doctor',
+        kind: 'cmd',
+        tag: 'Command',
+        title: 'System Doctor',
+        subtitle: 'Run full KiraOS diagnostics (/api/doctor)',
+        keywords: ['doctor', 'diagnostics', 'health', 'check', 'repair'],
+        run: async () => {
+          showResponse('System Doctor · Running...', 'Querying /api/doctor...');
+          try {
+            const doc = await api.doctor();
+            showResponse(
+              'System Doctor · Complete',
+              doc.raw ? String(doc.raw).trim().slice(0, 1200) : JSON.stringify(doc, null, 2)
+            );
+          } catch (err) {
+            showResponse('System Doctor · Error', err?.message || 'Unable to query /api/doctor');
+          }
+        },
+      },
+      {
+        id: 'cmd-continuity',
+        kind: 'cmd',
+        tag: 'Command',
+        title: 'Toggle Continuity HUD',
+        subtitle: 'Open or close the live Continuity subsystem popover (Alt+I)',
+        keywords: ['continuity', 'hud', 'island', 'telemetry', 'popover'],
+        run: () => {
+          close();
+          if (window.KiraW45ContinuityHUD && typeof window.KiraW45ContinuityHUD.toggle === 'function') {
+            window.KiraW45ContinuityHUD.toggle();
+          }
+        },
+      },
+      {
+        id: 'cmd-mtr',
+        kind: 'cmd',
+        tag: 'Command',
+        title: 'Refresh Theme Tokens (MTR)',
+        subtitle: 'Reload dynamic CSS design tokens from /api/theme/mtr',
+        keywords: ['theme', 'mtr', 'tokens', 'refresh', 'glass', 'aurora', 'obsidian', 'cobalt'],
+        run: async () => {
+          try {
+            await KiraMTR.refresh();
+            showResponse('Theme Tokens (MTR)', 'Refreshed dynamic theme tokens from /api/theme/mtr.');
+          } catch (err) {
+            showResponse('Theme Tokens (MTR)', err?.message || 'MTR endpoint unavailable.');
+          }
+        },
+      },
+      {
+        id: 'cmd-theme-obsidian',
+        kind: 'cmd',
+        tag: 'Theme',
+        title: 'Switch Theme: Obsidian',
+        subtitle: 'Apply dark Obsidian glass theme',
+        keywords: ['theme', 'obsidian', 'dark'],
+        run: () => {
+          document.documentElement.dataset.theme = 'obsidian';
+          close();
+        },
+      },
+      {
+        id: 'cmd-theme-cobalt',
+        kind: 'cmd',
+        tag: 'Theme',
+        title: 'Switch Theme: Cobalt',
+        subtitle: 'Apply deep Cobalt glass theme',
+        keywords: ['theme', 'cobalt', 'blue'],
+        run: () => {
+          document.documentElement.dataset.theme = 'cobalt';
+          close();
+        },
+      },
+      {
+        id: 'cmd-theme-aurora',
+        kind: 'cmd',
+        tag: 'Theme',
+        title: 'Switch Theme: Aurora (Default)',
+        subtitle: 'Restore default Aurora glass theme',
+        keywords: ['theme', 'aurora', 'default', 'reset'],
+        run: () => {
+          delete document.documentElement.dataset.theme;
+          close();
+        },
+      },
+    ];
+  }
+
+  const baseItems = [
+    ...APP_SPECS.map((spec) => ({
+      id: `app-${spec.id}`,
+      kind: 'app',
+      tag: 'App',
+      title: spec.title,
+      subtitle: `Open ${spec.title} window`,
+      keywords: [spec.id, spec.title, ...(spec.keywords || [])],
+      run: () => {
+        openWindow(spec.id, spec.defaultBounds);
+        close();
+      },
+    })),
+    ...buildSystemCommands(),
+  ];
+
+  function computeMatches(query) {
+    const trimmed = String(query || '').trim();
+    const scored = [];
+
+    for (const item of baseItems) {
+      if (!trimmed) {
+        scored.push({ item, score: item.kind === 'app' ? 500 : 300 });
+        continue;
+      }
+      const haystack = [item.title, item.subtitle, ...(item.keywords || [])];
+      let best = 0;
+      for (const field of haystack) {
+        const s = fuzzyScore(trimmed, field);
+        if (s > best) best = s;
+      }
+      if (best > 0) {
+        scored.push({ item, score: best });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const list = scored.slice(0, 9).map((entry) => entry.item);
+
+    if (trimmed) {
+      const aiItem = {
+        id: 'ai-handoff',
+        kind: 'ai',
+        tag: 'KiraAI',
+        title: `Ask KiraAI: "${trimmed}"`,
+        subtitle: 'Send prompt directly to local KiraAI (/api/ai)',
+        run: () => runKiraAIPrompt(trimmed),
+      };
+      if (list.length === 0) {
+        list.push(aiItem);
+      } else {
+        list.push(aiItem);
+      }
+    }
+
+    return list;
+  }
+
+  function updateSelection(nextIdx) {
+    if (!currentItems.length) {
+      activeIndex = 0;
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const len = currentItems.length;
+    activeIndex = ((nextIdx % len) + len) % len;
+    const nodes = resultsEl.querySelectorAll('.w42-spotlight-item');
+    nodes.forEach((node, idx) => {
+      const selected = idx === activeIndex;
+      node.classList.toggle('is-selected', selected);
+      node.setAttribute('aria-selected', selected ? 'true' : 'false');
+      if (selected) {
+        input.setAttribute('aria-activedescendant', node.id);
+        node.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  function renderResults(query) {
+    currentItems = computeMatches(query);
+    resultsEl.textContent = '';
+
+    currentItems.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.id = `kira-sp-opt-${idx}`;
+      row.className = 'w42-spotlight-item';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
+      if (idx === 0) row.classList.add('is-selected');
+
+      const main = document.createElement('div');
+      main.className = 'w42-spotlight-item-main';
+
+      const title = document.createElement('span');
+      title.className = 'w42-spotlight-item-title';
+      title.textContent = item.title;
+
+      const sub = document.createElement('span');
+      sub.className = 'w42-spotlight-item-sub';
+      sub.textContent = item.subtitle;
+
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      const meta = document.createElement('div');
+      meta.className = 'w42-spotlight-item-meta';
+
+      const tag = document.createElement('span');
+      tag.className =
+        item.kind === 'ai'
+          ? 'w42-spotlight-tag is-ai'
+          : item.kind === 'cmd'
+            ? 'w42-spotlight-tag is-cmd'
+            : 'w42-spotlight-tag';
+      tag.textContent = item.tag;
+
+      meta.appendChild(tag);
+      row.appendChild(main);
+      row.appendChild(meta);
+
+      row.addEventListener('mouseenter', () => updateSelection(idx));
+      row.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        item.run();
+      });
+
+      resultsEl.appendChild(row);
+    });
+
+    updateSelection(0);
+  }
+
+  function open(initialQuery = '') {
+    if (isOpen) return;
+    previousFocus = document.activeElement;
+    isOpen = true;
+    overlay.classList.add('is-open');
+    overlay.dataset.open = 'true';
+    overlay.setAttribute('aria-hidden', 'false');
+    clearResponse();
+    input.value = String(initialQuery || '');
+    renderResults(input.value);
+    requestAnimationFrame(() => {
+      input.focus({ preventScroll: true });
+      input.select();
+    });
+  }
+
+  function close() {
+    if (!isOpen) return;
+    isOpen = false;
+    overlay.classList.remove('is-open');
+    overlay.dataset.open = 'false';
+    overlay.setAttribute('aria-hidden', 'true');
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      try {
+        previousFocus.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless environments
+      }
+    }
+    previousFocus = null;
+  }
+
+  function toggle() {
+    if (isOpen) {
+      close();
+    } else {
+      open();
+    }
+  }
+
+  input.addEventListener('input', () => {
+    clearResponse();
+    renderResults(input.value);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      updateSelection(activeIndex + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      updateSelection(activeIndex - 1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.shiftKey && input.value.trim()) {
+        runKiraAIPrompt(input.value.trim());
+        return;
+      }
+      const selected = currentItems[activeIndex];
+      if (selected && typeof selected.run === 'function') {
+        selected.run();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  });
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) {
+      close();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const isCmdOrCtrlK =
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      (e.key === 'k' || e.key === 'K' || e.code === 'KeyK');
+    const isAltSpace =
+      e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'Space' || e.key === ' ');
+
+    if (isCmdOrCtrlK || isAltSpace) {
+      e.preventDefault();
+      toggle();
+      return;
+    }
+
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      close();
+    }
+  });
+
+  const controller = Object.freeze({
+    open,
+    close,
+    toggle,
+    isOpen: () => isOpen,
+    query: (q) => {
+      open(q);
+    },
+  });
+
+  window.KiraSpotlightOverlay = controller;
+  return controller;
+}
 
 /**
  * Compute zero-overlap startup window bounds respecting >=44px topbar and >=92px Dock clearance.
@@ -551,6 +1088,8 @@ async function bootstrap() {
     }
     return null;
   };
+
+  initSpotlightOverlay({ wm, openWindow });
 
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey) return;

@@ -34,10 +34,10 @@
   });
 
   const TELEMETRY_METRICS = Object.freeze([
-    Object.freeze({ key: 'bins', label: '6-Bin: 1.71 MiB / 4.00 MiB', accent: true }),
-    Object.freeze({ key: 'shell', label: 'N172 AluminiumShell', accent: false }),
-    Object.freeze({ key: 'folio', label: 'N155 FolioPin', accent: false }),
-    Object.freeze({ key: 'ring', label: 'N157 SignpostRing', accent: false }),
+    Object.freeze({ key: 'bins', label: 'Universal Native Runtime', accent: true }),
+    Object.freeze({ key: 'shell', label: 'Pure-C11 Userland', accent: false }),
+    Object.freeze({ key: 'folio', label: 'Zero-BSS Guard', accent: false }),
+    Object.freeze({ key: 'ring', label: 'HiDPI Glass', accent: false }),
     Object.freeze({ key: 'fps', label: '60 FPS HiDPI', accent: true }),
   ]);
 
