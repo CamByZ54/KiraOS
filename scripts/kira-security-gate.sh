@@ -4624,6 +4624,52 @@ else
   fail "Check 104b: Wave 47 Team 3 live selftest or .bss <= 4096 B cap failed (rc=${W47_T3_RUN_RC} bss=${W47_T3_BSS_BYTES}B)"
 fi
 
+# Check 105a: Wave 48 Team 1 live nm symbols (8/8 across kira-init/kira-ctl/kira-pkg) & zero standalone src/**/w48_*.c
+W48_T1_SYMS=(
+  "kira_svc_w48_selftest"
+  "kira_config_w48_selftest"
+  "kira_visitrim_w48_selftest"
+  "kira_tcc_audit_w48_selftest"
+  "kira_fs_inotify_w48_selftest"
+  "kira_seclave_sip_w48_selftest"
+  "kira_ipc_w48_selftest"
+  "kira_dlc_w48_selftest"
+)
+W48_T1_NM_POOL="$(nm "$ROOT_DIR/build/kira-init" "$ROOT_DIR/build/kira-ctl" "$ROOT_DIR/build/kira-pkg" 2>/dev/null || true)"
+W48_T1_SYM_HITS=0
+W48_T1_SYM_MISSING=""
+for _sym in "${W48_T1_SYMS[@]}"; do
+  if printf '%s\n' "$W48_T1_NM_POOL" | grep -qE "[[:space:]]${_sym}$"; then
+    W48_T1_SYM_HITS=$((W48_T1_SYM_HITS + 1))
+  else
+    W48_T1_SYM_MISSING="${W48_T1_SYM_MISSING:+$W48_T1_SYM_MISSING,}${_sym}"
+  fi
+done
+W48_T1_STANDALONE_COUNT="$((find "$ROOT_DIR/src" -type f -name 'w48_*.c' 2>/dev/null || true) | wc -l | tr -d '[:space:]')"
+if [[ "$W48_T1_SYM_HITS" -eq 8 && "$W48_T1_STANDALONE_COUNT" -eq 0 ]]; then
+  pass "Check 105a: Wave 48 Team 1 symbols verified (8/8 live nm syms) & zero standalone src/**/w48_*.c"
+else
+  fail "Check 105a: Wave 48 Team 1 symbol or anti-slop guard failed (syms=${W48_T1_SYM_HITS}/8 missing='${W48_T1_SYM_MISSING}' standalone_w48_c=${W48_T1_STANDALONE_COUNT})"
+fi
+
+# Check 105b: Live RFC-W48-T1 & RFC-W48-DLC selftest PASS across kira-init, kira-ctl, kira-pkg & 6-bin ELF <= 4.000 MiB
+W48_T1_INIT_RC=0
+W48_T1_INIT_OUT="$("$ROOT_DIR/build/kira-init" --selftest 2>&1)" || W48_T1_INIT_RC=$?
+W48_T1_CTL_RC=0
+W48_T1_CTL_OUT="$("$ROOT_DIR/build/kira-ctl" --selftest 2>&1)" || W48_T1_CTL_RC=$?
+W48_T1_PKG_RC=0
+W48_T1_PKG_OUT="$("$ROOT_DIR/build/kira-pkg" --selftest 2>&1)" || W48_T1_PKG_RC=$?
+W48_T1_TOTAL_BYTES=$(stat -c '%s' "$ROOT_DIR/build/kira-init" "$ROOT_DIR/build/kira-ctl" "$ROOT_DIR/build/kira-pkg" "$ROOT_DIR/build/kira-compositor" "$ROOT_DIR/build/kira-run" "$ROOT_DIR/build/kira-ai" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+if [[ "$W48_T1_INIT_RC" -eq 0 && "$W48_T1_CTL_RC" -eq 0 && "$W48_T1_PKG_RC" -eq 0 ]] \
+  && printf '%s\n' "$W48_T1_INIT_OUT" | grep -qE 'RFC-W48-T1.*PASS' \
+  && printf '%s\n' "$W48_T1_CTL_OUT" | grep -qE 'RFC-W48-T1.*PASS' \
+  && printf '%s\n' "$W48_T1_PKG_OUT" | grep -qE 'RFC-W48-DLC.*PASS' \
+  && [[ "$W48_T1_TOTAL_BYTES" -gt 0 && "$W48_T1_TOTAL_BYTES" -le 4194304 ]]; then
+  pass "Check 105b: Live RFC-W48-T1 + RFC-W48-DLC PASS (kira-init/ctl/pkg) & 6-binary ELF ${W48_T1_TOTAL_BYTES} B <= 4.000 MiB"
+else
+  fail "Check 105b: Wave 48 Team 1 live selftest or 4 MiB ELF cap failed (init_rc=${W48_T1_INIT_RC} ctl_rc=${W48_T1_CTL_RC} pkg_rc=${W48_T1_PKG_RC} bytes=${W48_T1_TOTAL_BYTES})"
+fi
+
 # Summary
 # ------------------------------------------------------------------------------
 echo ""

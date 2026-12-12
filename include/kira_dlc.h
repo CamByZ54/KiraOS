@@ -8,6 +8,7 @@
 /*
  * KiraOS v0.1.0-alpha Z5 Signed EROFS DLC Subsystem (RFC-W26-T1)
  * + K6a .kdlc v2 dm-verity EROFS, Policy Allowlist & -EIO Fail-Safe (RFC-W27-T1)
+ * + N221 DLC Anti-Rollback, A/B Slot Staging & Pre-Flip Hash Gate (RFC-W48-T1)
  * Pure C11, zero external dependencies.
  *
  * Verifies signed read-only EROFS DLC images prior to mount:
@@ -154,5 +155,65 @@ bool kira_dlc_should_unmount(const kira_dlc_mount_slot_t *s,
                              uint64_t now_ns,
                              uint64_t idle_ttl_ns,
                              bool psi_pressure);
+
+/* =========================================================================
+ * N221 DLC Anti-Rollback, A/B Slot Staging & Pre-Flip Hash Gate (RFC-W48-T1)
+ * ========================================================================= */
+
+typedef struct {
+    uint64_t manifest_epoch;
+    uint8_t  table_sha256[32];
+    uint8_t  root_hash[32];
+} kira_dlc_w48_manifest_t;
+
+typedef struct {
+    char     dlc_id[48];
+    uint64_t last_access_ns;
+    uint32_t refcount;
+    bool     pinned;
+} kira_dlc_w48_cache_entry_t;
+
+/*
+ * Rootfs-pinned anti-rollback and integrity verification for a staged DLC manifest:
+ *   - Enforces manifest->manifest_epoch >= min_epoch (-EPERM on rollback)
+ *   - Constant-time verifies 32-byte table_sha256 and root_hash (-EBADMSG on mismatch)
+ *   - Rejects symlinked or non-regular img_path via lstat() + O_NOFOLLOW (-ELOOP / -EINVAL)
+ */
+int kira_dlc_w48_verify_manifest(const kira_dlc_w48_manifest_t *manifest,
+                                 uint64_t min_epoch,
+                                 const uint8_t expected_table_sha256[32],
+                                 const uint8_t expected_root_hash[32],
+                                 const char *img_path);
+
+/*
+ * Parse `/proc/cmdline` for `kira.slot=a|b` and write the inactive slot ('b' for 'a',
+ * 'a' for 'b') into `out_slot`. Fail-closed: returns -EINVAL on missing, malformed,
+ * or conflicting slot tokens.
+ */
+int kira_dlc_w48_parse_inactive_slot(const char *cmdline, char *out_slot);
+
+/*
+ * Pre-flip postinstall SHA-256 hash gate: opens `staged_img_path` with O_NOFOLLOW,
+ * enforces a regular file, streams SHA-256, and constant-time compares against
+ * `expected_sha256` (-ELOOP on symlink, -EBADMSG on hash mismatch).
+ */
+int kira_dlc_w48_postinstall_gate(const char *staged_img_path,
+                                  const uint8_t expected_sha256[32]);
+
+/*
+ * Deterministic LRU slot/cache eviction selector: chooses the evictable entry
+ * (refcount == 0 && !pinned) with the smallest `last_access_ns` (ties broken by
+ * lowest index). Returns 0 on success, -EBUSY if none evictable, -EINVAL on bad args.
+ */
+int kira_dlc_w48_lru_select(const kira_dlc_w48_cache_entry_t *entries,
+                            size_t count,
+                            size_t *out_victim_idx);
+
+/*
+ * Wave 48 N221 self-test covering Red-Team Vector #5 (rollback -EPERM, bad root_hash
+ * -EBADMSG, symlinked .img -ELOOP), A/B inactive slot parsing, postinstall SHA-256 gate,
+ * and deterministic LRU eviction.
+ */
+int kira_dlc_w48_selftest(void);
 
 #endif /* KIRA_DLC_H */

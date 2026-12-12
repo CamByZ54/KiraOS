@@ -9,16 +9,24 @@
  * Pure ISO C11, 0 B static .bss, zero heap allocations, GCC 15 clean.
  */
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "kira_sip_gate.h"
 
 #include <string.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/stat.h>
+#endif
 
-#define KIRA_SIP_PREFIX_COUNT 4u
+#define KIRA_SIP_PREFIX_COUNT 5u
 
 /* Read-only protected prefix table (.rodata only, 0 B .bss / 0 relocations). */
 static const char k_protected_prefixes[KIRA_SIP_PREFIX_COUNT][16] = {
     "/System",
     "/usr",
+    "/sbin",
     "/boot",
     "/etc/kira"
 };
@@ -27,8 +35,16 @@ static const size_t k_protected_prefix_lens[KIRA_SIP_PREFIX_COUNT] = {
     7u,
     4u,
     5u,
+    5u,
     9u
 };
+
+static void kira_sip_volatile_zero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    for (size_t i = 0u; i < len; ++i) {
+        p[i] = 0u;
+    }
+}
 
 static size_t kira_sip_strnlen(const char *s, size_t max_len) {
     size_t n = 0u;
@@ -92,67 +108,69 @@ bool kira_sip_ct_digest_eq(const uint8_t a[KIRA_SIP_DIGEST_LEN],
     return acc == 0u;
 }
 
-int kira_sip_normalize_path(const char *raw_path, char *out_buf, size_t out_cap) {
-    if (raw_path == NULL || out_buf == NULL || out_cap < 2u) {
+static bool kira_sip_has_protected_symlink(const char *norm) {
+#if defined(__unix__) || defined(__APPLE__)
+    if (!kira_sip_is_protected_normalized(norm)) { return false; }
+    char probe[KIRA_SIP_MAX_PATH_LEN];
+    size_t n = kira_sip_strnlen(norm, sizeof(probe));
+    if (n == 0u || n >= sizeof(probe)) { return true; }
+    for (size_t i = 1u; i <= n; ++i) {
+        if (i == n || norm[i] == '/') {
+            struct stat st;
+            memcpy(probe, norm, i);
+            probe[i] = '\0';
+            if (lstat(probe, &st) == 0 && S_ISLNK(st.st_mode)) { return true; }
+        }
+    }
+#else
+    (void)norm;
+#endif
+    return false;
+}
+
+static int kira_sip_canon_impl(const char *raw, size_t len, bool strict,
+                               char *out, size_t cap) {
+    if (raw == NULL || out == NULL || cap < 2u || len == 0u || len >= cap ||
+        raw[0] != '/' || (strict && memchr(raw, '\0', len) != NULL)) {
         return KIRA_SIP_ERR_INVAL;
     }
-
-    size_t len = kira_sip_strnlen(raw_path, out_cap);
-    if (len == 0u || len >= out_cap || raw_path[0] != '/') {
-        return KIRA_SIP_ERR_INVAL;
-    }
-
-    size_t seg_starts[128];
-    size_t depth = 0u;
-    size_t out_len = 0u;
-    size_t i = 0u;
-
+    size_t seg_starts[128], depth = 0u, out_len = 0u, i = 0u;
     while (i < len) {
-        while (i < len && raw_path[i] == '/') {
-            i++;
-        }
-        if (i >= len) {
-            break;
-        }
+        while (i < len && raw[i] == '/') { i++; }
+        if (i >= len) { break; }
         size_t start = i;
-        while (i < len && raw_path[i] != '/') {
-            i++;
-        }
-        size_t comp_len = i - start;
-
-        if (comp_len == 1u && raw_path[start] == '.') {
+        while (i < len && raw[i] != '/') { i++; }
+        size_t clen = i - start;
+        if (clen == 1u && raw[start] == '.') { continue; }
+        if (clen == 2u && raw[start] == '.' && raw[start + 1u] == '.') {
+            if (strict) { return KIRA_SIP_ERR_INVAL; }
+            if (depth > 0u) { out_len = seg_starts[--depth]; }
             continue;
         }
-        if (comp_len == 2u && raw_path[start] == '.' && raw_path[start + 1u] == '.') {
-            if (depth > 0u) {
-                depth--;
-                out_len = seg_starts[depth];
-            }
-            continue;
-        }
-
-        if (depth >= 128u || out_len + 1u + comp_len >= out_cap) {
-            return KIRA_SIP_ERR_OVERFLOW;
-        }
+        if (depth >= 128u || out_len + 1u + clen >= cap) { return KIRA_SIP_ERR_OVERFLOW; }
         seg_starts[depth++] = out_len;
-        out_buf[out_len++] = '/';
-        memcpy(out_buf + out_len, raw_path + start, comp_len);
-        out_len += comp_len;
+        out[out_len++] = '/';
+        memcpy(out + out_len, raw + start, clen);
+        out_len += clen;
     }
+    if (out_len == 0u) { out[0] = '/'; out[1] = '\0'; } else { out[out_len] = '\0'; }
+    return (strict && kira_sip_has_protected_symlink(out)) ? KIRA_SIP_ERR_INVAL : KIRA_SIP_OK;
+}
 
-    if (out_len == 0u) {
-        out_buf[0] = '/';
-        out_buf[1] = '\0';
-    } else {
-        out_buf[out_len] = '\0';
-    }
-    return KIRA_SIP_OK;
+int kira_sip_normalize_path(const char *raw_path, char *out_buf, size_t out_cap) {
+    return kira_sip_canon_impl(raw_path, kira_sip_strnlen(raw_path, out_cap), false, out_buf, out_cap);
+}
+
+int kira_sip_validate_canonical_path(const char *raw_path, size_t raw_len,
+                                     char *out_buf, size_t out_cap) {
+    return kira_sip_canon_impl(raw_path, raw_len, true, out_buf, out_cap);
 }
 
 bool kira_sip_is_protected_path(const char *raw_path) {
     char norm[KIRA_SIP_MAX_PATH_LEN];
-    if (kira_sip_normalize_path(raw_path, norm, sizeof(norm)) != KIRA_SIP_OK) {
-        return true; /* Fail-closed: malformed path is treated as protected. */
+    size_t len = kira_sip_strnlen(raw_path, sizeof(norm));
+    if (kira_sip_validate_canonical_path(raw_path, len, norm, sizeof(norm)) != KIRA_SIP_OK) {
+        return true; /* Fail-closed: malformed, traversal, or symlink path is protected. */
     }
     return kira_sip_is_protected_normalized(norm);
 }
@@ -317,7 +335,7 @@ int kira_sip_allowlist_revoke(kira_sip_gate_t *gate,
     }
 
     kira_sip_allow_entry_t *slot = &gate->allowlist[match_idx];
-    memset(slot->digest, 0, KIRA_SIP_DIGEST_LEN);
+    kira_sip_volatile_zero(slot->digest, KIRA_SIP_DIGEST_LEN);
     slot->entitlements = KIRA_AMFI_ENT_NONE;
     slot->flags = KIRA_SIP_ALLOW_FLAG_REVOKED;
     slot->path_hint[0] = '\0';
@@ -429,7 +447,8 @@ int kira_sip_evaluate_event(kira_sip_gate_t *gate,
 
     /* 4. Path normalization & protected prefix classification. */
     char norm_path[KIRA_SIP_MAX_PATH_LEN];
-    if (kira_sip_normalize_path(ev->path, norm_path, sizeof(norm_path)) != KIRA_SIP_OK) {
+    size_t raw_len = kira_sip_strnlen(ev->path, sizeof(ev->path));
+    if (kira_sip_validate_canonical_path(ev->path, raw_len, norm_path, sizeof(norm_path)) != KIRA_SIP_OK) {
         out_resp->decision = KIRA_SIP_DECISION_DENY;
         out_resp->fan_response = KIRA_FAN_DENY;
         out_resp->reason = KIRA_SIP_REASON_INVALID_PATH;
@@ -575,11 +594,14 @@ int kira_sip_drain_pending(kira_sip_gate_t *gate,
 
     size_t processed = 0u;
     while (gate->pending_count > 0u && processed < max_resps) {
-        kira_sip_fanotify_event_t ev = gate->pending[gate->pending_head];
-        gate->pending_head = (gate->pending_head + 1u) % KIRA_SIP_MAX_PENDING;
+        uint32_t head = gate->pending_head;
+        kira_sip_fanotify_event_t ev = gate->pending[head];
+        kira_sip_volatile_zero(&gate->pending[head], sizeof(gate->pending[head]));
+        gate->pending_head = (head + 1u) % KIRA_SIP_MAX_PENDING;
         gate->pending_count--;
 
         (void)kira_sip_evaluate_event(gate, &ev, now_ms, &out_resps[processed]);
+        kira_sip_volatile_zero(&ev, sizeof(ev));
         processed++;
     }
 
@@ -697,4 +719,53 @@ int kira_sip_gate_selftest(void) {
     }
 
     return 0;
+}
+
+int kira_seclave_sip_w48_selftest(void) {
+    kira_sip_gate_t gate;
+    uint8_t tag[KIRA_SIP_DIGEST_LEN], bad[KIRA_SIP_DIGEST_LEN];
+    char norm[KIRA_SIP_MAX_PATH_LEN];
+    kira_sip_fanotify_event_t ev;
+    kira_sip_response_t resp;
+    int rc = 0;
+
+    for (size_t i = 0u; i < KIRA_SIP_DIGEST_LEN; ++i) {
+        tag[i] = (uint8_t)(0x5Au ^ (uint8_t)i);
+        bad[i] = tag[i];
+    }
+    bad[KIRA_SIP_DIGEST_LEN - 1u] ^= 0x01u;
+    if (!kira_sip_ct_digest_eq(tag, tag) || kira_sip_ct_digest_eq(tag, bad)) { rc = -1; goto out; }
+    if (kira_sip_gate_init(&gate, 77, KIRA_CSR_ENFORCING_DEFAULT, 100u) != KIRA_SIP_OK ||
+        kira_sip_allowlist_add(&gate, tag, KIRA_AMFI_ENT_EXEC_SIGNED, 0u, "/usr/bin/t") != KIRA_SIP_OK ||
+        kira_sip_verify_digest(&gate, bad, KIRA_AMFI_ENT_EXEC_SIGNED, NULL) != KIRA_SIP_ERR_NOT_FOUND ||
+        kira_sip_allowlist_revoke(&gate, tag) != KIRA_SIP_OK) { rc = -2; goto out; }
+
+    kira_sip_volatile_zero(tag, sizeof(tag));
+    const volatile uint8_t *vt = (const volatile uint8_t *)tag;
+    const volatile uint8_t *vd = (const volatile uint8_t *)gate.allowlist[0].digest;
+    for (size_t i = 0u; i < KIRA_SIP_DIGEST_LEN; ++i) {
+        if (vt[i] != 0u || vd[i] != 0u) { rc = -3; goto out; }
+    }
+
+    const char emb_nul[] = "/tmp/ok\0/etc/kira";
+    if (kira_sip_validate_canonical_path("/System/../etc/kira/vault", 25u, norm, sizeof(norm)) != KIRA_SIP_ERR_INVAL ||
+        kira_sip_validate_canonical_path("/usr//bin/..", 12u, norm, sizeof(norm)) != KIRA_SIP_ERR_INVAL ||
+        kira_sip_validate_canonical_path(emb_nul, sizeof(emb_nul) - 1u, norm, sizeof(norm)) != KIRA_SIP_ERR_INVAL ||
+        !kira_sip_is_protected_path("/System/") || !kira_sip_is_protected_path("/sbin/init")) { rc = -4; goto out; }
+
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = 900; ev.op = KIRA_SIP_OP_WRITE_PERM; ev.event_ts_ms = 500ULL;
+    memcpy(ev.path, "/System/../etc/kira/vault", 26u);
+    if (kira_sip_evaluate_event(&gate, &ev, 510ULL, &resp) != KIRA_SIP_OK ||
+        resp.decision != KIRA_SIP_DECISION_DENY || resp.reason != KIRA_SIP_REASON_INVALID_PATH) { rc = -5; goto out; }
+    memcpy(ev.path, "/usr//bin/..", 13u);
+    if (kira_sip_evaluate_event(&gate, &ev, 510ULL, &resp) != KIRA_SIP_OK ||
+        resp.decision != KIRA_SIP_DECISION_DENY || resp.reason != KIRA_SIP_REASON_INVALID_PATH) { rc = -6; goto out; }
+
+out:
+    kira_sip_volatile_zero(tag, sizeof(tag));
+    kira_sip_volatile_zero(bad, sizeof(bad));
+    kira_sip_volatile_zero(&ev, sizeof(ev));
+    kira_sip_volatile_zero(&gate, sizeof(gate));
+    return rc;
 }

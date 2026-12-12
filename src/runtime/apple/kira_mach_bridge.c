@@ -509,13 +509,13 @@ int kira_w47_mach_xpc_selftest(void) {
     }
 
     /* Pre-queue peer reply on sv[1] so single-thread send+recv round-trip completes */
-    const char ack_msg[7] = "XPC_ACK";
+    const char ack_msg[7] = { 'X', 'P', 'C', '_', 'A', 'C', 'K' };
     if (send(sv[1], ack_msg, sizeof(ack_msg), MSG_NOSIGNAL) != (ssize_t)sizeof(ack_msg)) {
         rc = -4;
         goto cleanup;
     }
 
-    const char req_msg[7] = "XPC_REQ";
+    const char req_msg[7] = { 'X', 'P', 'C', '_', 'R', 'E', 'Q' };
     uint8_t reply_buf[32];
     size_t reply_len = 0u;
     if (kira_w47_xpc_send_recv_seqpacket(sv[0],

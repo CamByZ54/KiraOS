@@ -3527,6 +3527,19 @@ static int kira_init_selftest(void) {
         return 1;
     }
     printf("[kira-init] RFC-W47-T1 PASS (N206_bgtask=ok N199_eventlog=ok)\n");
+    extern int kira_svc_w48_selftest(void);
+    extern int kira_config_w48_selftest(void);
+    extern int kira_visitrim_w48_selftest(void);
+    extern int kira_tcc_audit_w48_selftest(void);
+    extern int kira_fs_inotify_w48_selftest(void);
+    extern int kira_seclave_sip_w48_selftest(void);
+    if (kira_svc_w48_selftest() != 0 || kira_config_w48_selftest() != 0 ||
+        kira_visitrim_w48_selftest() != 0 || kira_tcc_audit_w48_selftest() != 0 ||
+        kira_fs_inotify_w48_selftest() != 0 || kira_seclave_sip_w48_selftest() != 0) {
+        fprintf(stderr, "[kira-init] SELFTEST FAIL: RFC-W48-T1 selftest failed\n");
+        return 1;
+    }
+    printf("[kira-init] RFC-W48-T1 PASS (N226_N213_svc=ok N227_cfg=ok N228_visitrim=ok N230_tcc=ok N214_inotify=ok M7_M8_M12_sip=ok)\n");
 
     /* Validate Wave 26 Track 1: Q3 BG Gate + N41 EF-LSQ Epoch Lease Fencing */
     {

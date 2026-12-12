@@ -649,3 +649,122 @@ bool kira_dlc_should_unmount(const kira_dlc_mount_slot_t *s,
     }
     return (now_ns - s->last_release_ns) >= idle_ttl_ns;
 }
+
+/* N221 DLC Anti-Rollback, A/B Slot Staging & Pre-Flip Hash Gate (RFC-W48-T1) */
+static int w48_open_regular_nofollow(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return -errno;
+    if (S_ISLNK(st.st_mode)) return -ELOOP;
+    if (!S_ISREG(st.st_mode)) return -EINVAL;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    if (fstat(fd, &st) != 0) { int e = -errno; close(fd); return e; }
+    if (!S_ISREG(st.st_mode)) { close(fd); return -EINVAL; }
+    return fd;
+}
+
+int kira_dlc_w48_verify_manifest(const kira_dlc_w48_manifest_t *manifest, uint64_t min_epoch,
+                                 const uint8_t expected_table_sha256[32],
+                                 const uint8_t expected_root_hash[32], const char *img_path) {
+    if (!manifest || !expected_table_sha256 || !expected_root_hash || !img_path || !img_path[0])
+        return -EINVAL;
+    if (manifest->manifest_epoch < min_epoch) return -EPERM;
+    if (kira_ct_memcmp(manifest->table_sha256, expected_table_sha256, 32u) != 0 ||
+        kira_ct_memcmp(manifest->root_hash, expected_root_hash, 32u) != 0) return -EBADMSG;
+    int fd = w48_open_regular_nofollow(img_path);
+    if (fd < 0) return fd;
+    close(fd); return 0;
+}
+
+int kira_dlc_w48_parse_inactive_slot(const char *cmdline, char *out_slot) {
+    if (!cmdline || !out_slot) return -EINVAL;
+    char active = '\0';
+    for (const char *p = cmdline; *p != '\0'; ) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (*p == '\0') break;
+        const char *tok = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+        size_t len = (size_t)(p - tok);
+        if (len >= 10u && memcmp(tok, "kira.slot=", 10u) == 0) {
+            if (len != 11u || (tok[10] != 'a' && tok[10] != 'b')) return -EINVAL;
+            if (active != '\0' && active != tok[10]) return -EINVAL;
+            active = tok[10];
+        }
+    }
+    if (active == '\0') return -EINVAL;
+    *out_slot = (active == 'a') ? 'b' : 'a';
+    return 0;
+}
+
+int kira_dlc_w48_postinstall_gate(const char *staged_img_path, const uint8_t expected_sha256[32]) {
+    if (!staged_img_path || !staged_img_path[0] || !expected_sha256) return -EINVAL;
+    int fd = w48_open_regular_nofollow(staged_img_path);
+    if (fd < 0) return fd;
+    kira_sha256_ctx_t ctx;
+    kira_sha256_init(&ctx);
+    uint8_t buf[4096], digest[KIRA_SHA256_DIGEST_SIZE];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0) { if (errno == EINTR) continue; int e = -errno; close(fd); return e; }
+        if (n == 0) break;
+        kira_sha256_update(&ctx, buf, (size_t)n);
+    }
+    close(fd);
+    kira_sha256_final(&ctx, digest);
+    return (kira_ct_memcmp(digest, expected_sha256, sizeof(digest)) == 0) ? 0 : -EBADMSG;
+}
+
+int kira_dlc_w48_lru_select(const kira_dlc_w48_cache_entry_t *entries,
+                            size_t count, size_t *out_victim_idx) {
+    if (!entries || count == 0u || !out_victim_idx) return -EINVAL;
+    bool found = false;
+    size_t best = 0u;
+    for (size_t i = 0; i < count; i++) {
+        if (entries[i].refcount > 0u || entries[i].pinned) continue;
+        if (!found || entries[i].last_access_ns < entries[best].last_access_ns) { best = i; found = true; }
+    }
+    if (!found) return -EBUSY;
+    *out_victim_idx = best; return 0;
+}
+
+int kira_dlc_w48_selftest(void) {
+    char path[64] = "/tmp/kira_dlc_w48_XXXXXX", link_path[72], slot = '\0';
+    int fd = mkstemp(path);
+    if (fd < 0) return -errno;
+    uint8_t payload[64], img_sha[32], table_sha[32];
+    for (size_t i = 0; i < sizeof(payload); i++) payload[i] = (uint8_t)(i * 13u + 7u);
+    int rc = write_all_fd(fd, payload, sizeof(payload));
+    close(fd);
+    if (rc != 0) { unlink(path); return rc; }
+    size_t plen = strlen(path);
+    memcpy(link_path, path, plen); memcpy(link_path + plen, ".lnk", 5u);
+    if (symlink(path, link_path) != 0) { int e = -errno; unlink(path); return e; }
+    kira_sha256(payload, sizeof(payload), img_sha);
+    kira_sha256(img_sha, sizeof(img_sha), table_sha);
+    kira_dlc_w48_manifest_t m = { .manifest_epoch = 5u };
+    memcpy(m.table_sha256, table_sha, 32u); memcpy(m.root_hash, img_sha, 32u);
+    int ok = (kira_dlc_w48_verify_manifest(&m, 5u, table_sha, img_sha, path) == 0);
+    m.manifest_epoch = 4u;
+    ok = ok && (kira_dlc_w48_verify_manifest(&m, 5u, table_sha, img_sha, path) == -EPERM);
+    m.manifest_epoch = 5u; m.root_hash[0] ^= 0xFFu;
+    ok = ok && (kira_dlc_w48_verify_manifest(&m, 5u, table_sha, img_sha, path) == -EBADMSG);
+    m.root_hash[0] ^= 0xFFu;
+    ok = ok && (kira_dlc_w48_verify_manifest(&m, 5u, table_sha, img_sha, link_path) == -ELOOP);
+    ok = ok && (kira_dlc_w48_postinstall_gate(path, img_sha) == 0);
+    img_sha[31] ^= 0x01u;
+    ok = ok && (kira_dlc_w48_postinstall_gate(path, img_sha) == -EBADMSG);
+    ok = ok && (kira_dlc_w48_postinstall_gate(link_path, img_sha) == -ELOOP);
+    unlink(link_path); unlink(path);
+    ok = ok && (kira_dlc_w48_parse_inactive_slot("root=/dev/vda kira.slot=a quiet", &slot) == 0 && slot == 'b');
+    ok = ok && (kira_dlc_w48_parse_inactive_slot("kira.slot=b", &slot) == 0 && slot == 'a');
+    ok = ok && (kira_dlc_w48_parse_inactive_slot("kira.slot=c", &slot) == -EINVAL);
+    ok = ok && (kira_dlc_w48_parse_inactive_slot("root=/dev/vda quiet", &slot) == -EINVAL);
+    const kira_dlc_w48_cache_entry_t lru[4] = {
+        { "pinned", 10u, 0u, true }, { "inuse", 20u, 1u, false },
+        { "oldest", 30u, 0u, false }, { "tie_old", 30u, 0u, false }
+    };
+    size_t victim = 99u;
+    ok = ok && (kira_dlc_w48_lru_select(lru, 4u, &victim) == 0 && victim == 2u);
+    ok = ok && (kira_dlc_w48_lru_select(lru, 2u, &victim) == -EBUSY);
+    return ok ? 0 : -EFAULT;
+}

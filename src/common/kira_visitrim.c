@@ -88,8 +88,37 @@ int kira_vis_read_ai_phase(const kira_ai_phase_page_t *pg, kira_ai_phase_page_t 
     return -EAGAIN;
 }
 
-int kira_vis_read_proc_starttime(pid_t pid, uint64_t *out_starttime) {
-    if (pid <= 0 || !out_starttime) return -EINVAL;
+int kira_vis_parse_proc_stat_buf(const char *buf, uint64_t *out_starttime, uint64_t *out_majflt) {
+    if (!buf || (!out_starttime && !out_majflt)) return -EINVAL;
+    const char *p = strrchr(buf, ')');
+    if (!p || p[1] != ' ') return -EINVAL;
+    p += 2;
+    uint64_t majflt = 0U, starttime = 0U;
+    for (int field = 3; field <= 22; field++) {
+        if ((field == 12 && out_majflt) || (field == 22 && out_starttime)) {
+            if (*p < '0' || *p > '9') return -EINVAL;
+            char *end = NULL;
+            errno = 0;
+            unsigned long long val = strtoull(p, &end, 10);
+            if (errno != 0 || end == p || (*end != ' ' && *end != '\n' && *end != '\0'))
+                return -EINVAL;
+            if (field == 12) majflt = (uint64_t)val;
+            else starttime = (uint64_t)val;
+            p = end;
+            if (field == 22 || (field == 12 && !out_starttime)) break;
+        } else {
+            while (*p && *p != ' ') p++;
+        }
+        if (*p != ' ') return -EINVAL;
+        p++;
+    }
+    if (out_majflt) *out_majflt = majflt;
+    if (out_starttime) *out_starttime = starttime;
+    return 0;
+}
+
+int kira_vis_read_proc_stat(pid_t pid, uint64_t *out_starttime, uint64_t *out_majflt) {
+    if (pid <= 0 || (!out_starttime && !out_majflt)) return -EINVAL;
     char path[64], buf[1024];
     snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -99,21 +128,31 @@ int kira_vis_read_proc_starttime(pid_t pid, uint64_t *out_starttime) {
     close(fd);
     if (n <= 0) return n < 0 ? -rerr : -EIO;
     buf[n] = '\0';
-    const char *p = strrchr(buf, ')');
-    if (!p || p[1] != ' ') return -EINVAL;
-    p += 2;
-    for (int field = 3; field < 22; field++) {
-        while (*p && *p != ' ') p++;
-        if (*p != ' ') return -EINVAL;
-        p++;
-    }
-    char *end = NULL;
-    errno = 0;
-    unsigned long long val = strtoull(p, &end, 10);
-    if (errno != 0 || end == p || (*end != ' ' && *end != '\n' && *end != '\0'))
-        return -EINVAL;
-    *out_starttime = (uint64_t)val;
-    return 0;
+    return kira_vis_parse_proc_stat_buf(buf, out_starttime, out_majflt);
+}
+
+int kira_vis_read_proc_starttime(pid_t pid, uint64_t *out_starttime) {
+    if (!out_starttime) return -EINVAL;
+    return kira_vis_read_proc_stat(pid, out_starttime, NULL);
+}
+
+uint64_t kira_ws_pass_eval(uint32_t psi_avg10_bp, kira_vis_state_t vis_state,
+                           uint64_t rss_bytes, uint64_t ws_min_bytes,
+                           uint64_t majflt_delta, uint8_t *out_pass) {
+    if (out_pass) *out_pass = 0U;
+    if (vis_state == KIRA_VIS_FOCUSED || rss_bytes <= ws_min_bytes) return 0U;
+    if (majflt_delta >= KIRA_WS_MAJFLT_SKIP_THR) return 0U;
+    uint8_t pass = 0U;
+    if (psi_avg10_bp >= KIRA_WS_PSI_PASS4_BP) pass = 4U;
+    else if (psi_avg10_bp >= KIRA_WS_PSI_PASS3_BP) pass = 3U;
+    else if (psi_avg10_bp >= KIRA_WS_PSI_PASS2_BP) pass = 2U;
+    else if (psi_avg10_bp >= KIRA_WS_PSI_PASS1_BP) pass = 1U;
+    else return 0U;
+    unsigned shift = (unsigned)(5U - pass); /* pass 1..4 -> shift 4..1 */
+    if (vis_state == KIRA_VIS_MINIMIZED && shift > 1U) shift--;
+    if (majflt_delta >= KIRA_WS_MAJFLT_HALF_THR) shift++;
+    if (out_pass) *out_pass = pass;
+    return (rss_bytes - ws_min_bytes) >> shift;
 }
 
 static size_t collect_anon_iovs(pid_t pid, struct iovec *iovs, size_t cap) {
@@ -166,9 +205,10 @@ int kira_vis_trim_pid_advise(int pidfd, pid_t pid, uint64_t expected_starttime,
         (now_ms < slot->last_trim_ms ||
          (now_ms - slot->last_trim_ms) < KIRA_VIS_MAPS_MIN_INT_MS))
         return 0;
-    uint64_t actual_st = 0U;
-    if (kira_vis_read_proc_starttime(pid, &actual_st) != 0 || actual_st != expected_starttime)
+    uint64_t actual_st = 0U, majflt = 0U;
+    if (kira_vis_read_proc_stat(pid, &actual_st, &majflt) != 0 || actual_st != expected_starttime)
         return -ESRCH;
+    (void)majflt;
     int advice = (slot->vis_state == KIRA_VIS_MINIMIZED || ai_phase == KIRA_AI_PHASE_PREFILL)
                      ? MADV_PAGEOUT : MADV_COLD;
     if (pidfd < 0) return 0;
@@ -306,5 +346,48 @@ int kira_visitrim_selftest(void) {
                 "[kira-visitrim] selftest: skipped live /proc starttime match check (unmounted /proc; verified fail-closed rc=%d)\n",
                 rc);
     }
+    return 0;
+}
+
+int kira_visitrim_w48_selftest(void) {
+    const uint64_t rss = 100U * 1024U * 1024U;
+    const uint64_t ws_min = 36U * 1024U * 1024U;
+    const uint64_t excess = rss - ws_min; /* 64 MiB */
+    uint8_t pass = 99U;
+    /* 1. Focused exemption & below-threshold checks */
+    if (kira_ws_pass_eval(9500U, KIRA_VIS_FOCUSED, rss, ws_min, 0U, &pass) != 0U || pass != 0U)
+        return -1;
+    if (kira_ws_pass_eval(499U, KIRA_VIS_BG, rss, ws_min, 0U, &pass) != 0U || pass != 0U)
+        return -2;
+    if (kira_ws_pass_eval(6000U, KIRA_VIS_BG, ws_min, ws_min, 0U, &pass) != 0U || pass != 0U)
+        return -3;
+    /* 2. 4-pass PSI tiers (BG + MINIMIZED aggressive shift) */
+    uint64_t b1 = kira_ws_pass_eval(500U,  KIRA_VIS_BG, rss, ws_min, 0U, &pass);
+    if (pass != 1U || b1 != (excess >> 4)) return -4;
+    uint64_t b2 = kira_ws_pass_eval(1500U, KIRA_VIS_BG, rss, ws_min, 0U, &pass);
+    if (pass != 2U || b2 != (excess >> 3)) return -5;
+    uint64_t b3 = kira_ws_pass_eval(3000U, KIRA_VIS_BG, rss, ws_min, 0U, &pass);
+    if (pass != 3U || b3 != (excess >> 2)) return -6;
+    uint64_t b4 = kira_ws_pass_eval(5000U, KIRA_VIS_BG, rss, ws_min, 0U, &pass);
+    if (pass != 4U || b4 != (excess >> 1) || !(b1 < b2 && b2 < b3 && b3 < b4)) return -7;
+    uint64_t bm = kira_ws_pass_eval(500U, KIRA_VIS_MINIMIZED, rss, ws_min, 0U, &pass);
+    if (pass != 1U || bm != (excess >> 3)) return -8;
+    /* 3. majflt refault backoff (halve vs skip) */
+    uint64_t bh = kira_ws_pass_eval(5000U, KIRA_VIS_BG, rss, ws_min, KIRA_WS_MAJFLT_HALF_THR, &pass);
+    if (pass != 4U || bh != (b4 >> 1)) return -9;
+    uint64_t bs = kira_ws_pass_eval(5000U, KIRA_VIS_BG, rss, ws_min, KIRA_WS_MAJFLT_SKIP_THR, &pass);
+    if (pass != 0U || bs != 0U) return -10;
+    /* 4. /proc/<pid>/stat field 12 (majflt) & 22 (starttime) with weird comm */
+    const char *weird =
+        "4242 (Web Content (1)) S 1 4242 4242 0 -1 4194304 123 0 77 0 10 5 0 0 20 0 4 0 987654321 0\n";
+    uint64_t st = 0U, mf = 0U;
+    if (kira_vis_parse_proc_stat_buf(weird, &st, &mf) != 0 || mf != 77U || st != 987654321U)
+        return -11;
+    if (kira_vis_parse_proc_stat_buf("4242 (broken S 1 2 3", &st, &mf) != -EINVAL)
+        return -12;
+    uint64_t live_st = 0U, live_mf = 0U;
+    int lrc = kira_vis_read_proc_stat(getpid(), &live_st, &live_mf);
+    if (lrc != 0 && lrc != -ENOENT && lrc != -ENOSYS && lrc != -EPERM)
+        return -13;
     return 0;
 }

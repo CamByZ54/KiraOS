@@ -119,6 +119,12 @@ int kira_vault_harden_process(void) {
 }
 
 int kira_vault_ct_memcmp(const void *a, const void *b, size_t len) {
+    if (len == 0U) {
+        return 0;
+    }
+    if (a == NULL || b == NULL) {
+        return 1;
+    }
     const volatile uint8_t *pa = (const volatile uint8_t *)a;
     const volatile uint8_t *pb = (const volatile uint8_t *)b;
     uint8_t diff = 0U;
@@ -608,6 +614,7 @@ static bool vault_validate_name(const char *name, size_t *out_len) {
 static int vault_find_entry(const kira_vault_t *vault, const char *name) {
     for (size_t i = 0U; i < KIRA_VAULT_MAX_ENTRIES; ++i) {
         if (vault->entries[i].in_use &&
+            vault->entries[i].name[KIRA_VAULT_MAX_NAME_LEN - 1U] == '\0' &&
             strcmp(vault->entries[i].name, name) == 0) {
             return (int)i;
         }
@@ -1093,21 +1100,34 @@ size_t kira_vault_count(const kira_vault_t *vault) {
 #define VAULT_BLOB_HEADER_SIZE   32U
 #define VAULT_BLOB_FIXED_OVERHEAD (VAULT_BLOB_HEADER_SIZE + KIRA_VAULT_TAG_SIZE + KIRA_VAULT_TAG_SIZE)
 
-static size_t vault_compute_serialized_size(const kira_vault_t *vault, size_t *out_active_count) {
+static bool vault_compute_serialized_size(const kira_vault_t *vault,
+                                          size_t *out_size,
+                                          size_t *out_active_count) {
     size_t total = VAULT_BLOB_FIXED_OVERHEAD;
     size_t active = 0U;
     for (size_t i = 0U; i < KIRA_VAULT_MAX_ENTRIES; ++i) {
         if (vault->entries[i].in_use) {
-            size_t name_len = strlen(vault->entries[i].name);
-            total += 2U + 2U + name_len + KIRA_VAULT_NONCE_SIZE +
-                     vault->entries[i].secret_len + KIRA_VAULT_TAG_SIZE;
+            size_t name_len = 0U;
+            if (!vault_validate_name(vault->entries[i].name, &name_len) ||
+                vault->entries[i].secret_len > KIRA_VAULT_MAX_SECRET_LEN) {
+                return false;
+            }
+            size_t entry_sz = 2U + 2U + name_len + KIRA_VAULT_NONCE_SIZE +
+                              vault->entries[i].secret_len + KIRA_VAULT_TAG_SIZE;
+            if (total > SIZE_MAX - entry_sz) {
+                return false;
+            }
+            total += entry_sz;
             active++;
         }
+    }
+    if (out_size != NULL) {
+        *out_size = total;
     }
     if (out_active_count != NULL) {
         *out_active_count = active;
     }
-    return total;
+    return true;
 }
 
 kira_vault_status_t kira_vault_serialize(const kira_vault_t *vault,
@@ -1122,7 +1142,11 @@ kira_vault_status_t kira_vault_serialize(const kira_vault_t *vault,
     }
 
     size_t active_count = 0U;
-    size_t required = vault_compute_serialized_size(vault, &active_count);
+    size_t required = 0U;
+    if (!vault_compute_serialized_size(vault, &required, &active_count)) {
+        *out_len = 0U;
+        return KIRA_VAULT_ERR_FORMAT;
+    }
     *out_len = required;
 
     if (out_buf == NULL || out_cap < required) {
@@ -1142,7 +1166,13 @@ kira_vault_status_t kira_vault_serialize(const kira_vault_t *vault,
             continue;
         }
         const kira_vault_entry_t *e = &vault->entries[i];
-        size_t name_len = strlen(e->name);
+        size_t name_len = 0U;
+        if (!vault_validate_name(e->name, &name_len) ||
+            e->secret_len > KIRA_VAULT_MAX_SECRET_LEN) {
+            kira_vault_secure_zero(out_buf, out_cap);
+            *out_len = 0U;
+            return KIRA_VAULT_ERR_FORMAT;
+        }
 
         store_le16(out_buf + pos, (uint16_t)name_len);             pos += 2U;
         store_le16(out_buf + pos, (uint16_t)e->secret_len);        pos += 2U;
@@ -1240,7 +1270,7 @@ kira_vault_status_t kira_vault_deserialize(kira_vault_t *vault,
 
     size_t pos = VAULT_BLOB_HEADER_SIZE + KIRA_VAULT_TAG_SIZE;
     for (uint32_t i = 0U; i < entry_count; ++i) {
-        if (pos + 4U > payload_end) {
+        if (payload_end - pos < 4U) {
             kira_vault_secure_zero(&tmp, sizeof(tmp));
             return KIRA_VAULT_ERR_FORMAT;
         }
@@ -1255,7 +1285,7 @@ kira_vault_status_t kira_vault_deserialize(kira_vault_t *vault,
 
         size_t need = (size_t)name_len + KIRA_VAULT_NONCE_SIZE +
                       (size_t)sec_len + KIRA_VAULT_TAG_SIZE;
-        if (pos + need > payload_end) {
+        if (need > payload_end - pos) {
             kira_vault_secure_zero(&tmp, sizeof(tmp));
             return KIRA_VAULT_ERR_FORMAT;
         }
@@ -1344,6 +1374,11 @@ kira_vault_status_t kira_vault_save_file(const kira_vault_t *vault,
     }
 
     size_t path_len = strlen(path);
+    if (path_len > SIZE_MAX - 48U) {
+        kira_vault_secure_zero(buf, req_len);
+        free(buf);
+        return KIRA_VAULT_ERR_INVALID;
+    }
     size_t tmp_cap = path_len + 48U;
     char *tmp_path = (char *)malloc(tmp_cap);
     if (tmp_path == NULL) {

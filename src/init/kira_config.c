@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "kira_config.h"
 
 #include <ctype.h>
@@ -761,4 +762,119 @@ int kira_config_save(const kira_config_t *cfg, const char *path) {
     }
 
     return KIRA_CONFIG_OK;
+}
+
+/* Wave-48 N227: Dirfd-pinned dual-seq CRC32C atomic commit + .txn recovery */
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static uint32_t w48_crc32c(const uint8_t *p, size_t len) {
+    uint32_t c = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; ++i) { c ^= p[i]; for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0x82F63B78U & -(c & 1U)); }
+    return ~c;
+}
+static int w48_open_dir(const char *path, const char **base, char *tmp, size_t tsz) {
+    char dir[KIRA_CONFIG_PATH_MAX];
+    if (!path || !path[0]) return -EINVAL;
+    const char *sl = strrchr(path, '/');
+    size_t n = sl ? ((sl == path) ? 1U : (size_t)(sl - path)) : 1U;
+    if (n >= sizeof(dir)) return -ENAMETOOLONG;
+    memcpy(dir, sl ? path : ".", n); dir[n] = '\0'; *base = sl ? (sl + 1) : path;
+    if (!(*base)[0] || !strcmp(*base, ".") || !strcmp(*base, "..")) return -EINVAL;
+    int tn = snprintf(tmp, tsz, "%s.txn", *base);
+    if (tn < 0 || (size_t)tn >= tsz) return -ENAMETOOLONG;
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    return (dfd < 0) ? -errno : dfd;
+}
+static int w48_write_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    for (size_t off = 0; off < len; ) {
+        ssize_t w = write(fd, p + off, len - off);
+        if (w < 0) { if (errno == EINTR) continue; return -errno; }
+        off += (size_t)w;
+    }
+    return 0;
+}
+int kira_config_w48_atomic_save(const char *path, const void *payload, size_t len, uint64_t seq) {
+    char tmp[256]; const char *base = NULL;
+    if ((!payload && len) || len > (1U << 20)) return -EINVAL;
+    int dfd = w48_open_dir(path, &base, tmp, sizeof(tmp));
+    if (dfd < 0) return dfd;
+    int fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { int e = -errno; close(dfd); return e; }
+    uint8_t *rec = (uint8_t *)malloc(24U + len);
+    if (!rec) { close(fd); unlinkat(dfd, tmp, 0); close(dfd); return -ENOMEM; }
+    uint32_t plen = (uint32_t)len;
+    memcpy(rec, &seq, 8U); memcpy(rec + 8U, &plen, 4U);
+    if (len) memcpy(rec + 12U, payload, len);
+    uint32_t crc = w48_crc32c(rec, 12U + len);
+    memcpy(rec + 12U + len, &crc, 4U); memcpy(rec + 16U + len, &seq, 8U);
+    int rc = w48_write_all(fd, rec, 24U + len); free(rec);
+    if (!rc && fsync(fd) != 0) rc = -errno;
+    if (close(fd) != 0 && !rc) rc = -errno;
+    if (!rc && renameat(dfd, tmp, dfd, base) != 0) rc = -errno;
+    if (!rc && fsync(dfd) != 0) rc = -errno;
+    if (rc) unlinkat(dfd, tmp, 0);
+    close(dfd); return rc;
+}
+static int w48_read_verify(int dfd, const char *name, void *out, size_t cap, size_t *olen, uint64_t *oseq) {
+    int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 24 || st.st_size > (off_t)(24U + (1U << 20))) { close(fd); return -EBADMSG; }
+    size_t sz = (size_t)st.st_size, off = 0; uint8_t *rec = (uint8_t *)malloc(sz);
+    if (!rec) { close(fd); return -ENOMEM; }
+    for (ssize_t r; off < sz && (r = read(fd, rec + off, sz - off)) != 0; ) {
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        off += (size_t)r;
+    }
+    close(fd);
+    uint64_t s1 = 0, s2 = 0; uint32_t plen = 0, crc = 0; int rc = -EBADMSG;
+    if (off == sz) {
+        memcpy(&s1, rec, 8U); memcpy(&plen, rec + 8U, 4U);
+        if (24U + (size_t)plen == sz) {
+            memcpy(&crc, rec + 12U + plen, 4U); memcpy(&s2, rec + 16U + plen, 8U);
+            if (s1 == s2 && w48_crc32c(rec, 12U + plen) == crc)
+                if ((rc = (out && plen > cap) ? -ENOSPC : 0) == 0) {
+                    if (out && plen) memcpy(out, rec + 12U, plen);
+                    if (olen) *olen = plen;
+                    if (oseq) *oseq = s1;
+                }
+        }
+    }
+    free(rec); return rc;
+}
+int kira_config_w48_recover_load(const char *path, void *out_buf, size_t out_cap, size_t *out_len, uint64_t *out_seq) {
+    char tmp[256]; const char *base = NULL;
+    int dfd = w48_open_dir(path, &base, tmp, sizeof(tmp));
+    if (dfd < 0) return dfd;
+    int rc = w48_read_verify(dfd, base, out_buf, out_cap, out_len, out_seq);
+    if (rc != 0 && rc != -ENOSPC)
+        rc = (w48_read_verify(dfd, tmp, out_buf, out_cap, out_len, out_seq) == 0)
+            ? ((renameat(dfd, tmp, dfd, base) == 0 ? (void)fsync(dfd) : (void)0), 0) : -EBADMSG;
+    close(dfd); return rc;
+}
+static int w48_put(const char *p, const void *b, size_t n) {
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), rc = (fd < 0) ? -errno : w48_write_all(fd, b, n);
+    if (fd >= 0) close(fd);
+    return rc;
+}
+int kira_config_w48_selftest(void) {
+    char dir[64], cfg[96], txn[96], can[96], buf[32]; size_t rlen = 0; uint64_t rseq = 0; int rc = -1;
+    snprintf(dir, sizeof(dir), "/tmp/kira_w48_%ld", (long)getpid());
+    snprintf(cfg, sizeof(cfg), "%s/app.cfg", dir); snprintf(txn, sizeof(txn), "%s/app.cfg.txn", dir); snprintf(can, sizeof(can), "%s/canary", dir);
+    if (mkdir(dir, 0700) != 0) return -errno;
+    if (w48_put(can, "CANARY", 6U) != 0 || symlink(can, txn) != 0) goto out;
+    int s1 = kira_config_w48_atomic_save(cfg, "evil", 4U, 1U); unlink(txn);
+    int fd = open(can, O_RDONLY | O_CLOEXEC); ssize_t cr = (fd >= 0) ? read(fd, buf, 6U) : -1;
+    if (fd >= 0) close(fd);
+    if ((s1 != -ELOOP && s1 != -EEXIST) || cr != 6 || memcmp(buf, "CANARY", 6U) != 0) goto out;
+    if (kira_config_w48_atomic_save(cfg, "mode=ok", 7U, 42U) != 0 || rename(cfg, txn) != 0) goto out;
+    uint8_t torn[31] = {0}; uint64_t t1 = 99U, t2 = 100U; uint32_t tl = 7U;
+    memcpy(torn, &t1, 8U); memcpy(torn + 8U, &tl, 4U); memcpy(torn + 23U, &t2, 8U);
+    if (w48_put(cfg, torn, sizeof(torn)) != 0 || kira_config_w48_recover_load(cfg, buf, sizeof(buf), &rlen, &rseq) != 0 ||
+        rseq != 42U || rlen != 7U || memcmp(buf, "mode=ok", 7U) != 0) goto out;
+    if (w48_put(cfg, torn, sizeof(torn)) == 0 && kira_config_w48_recover_load(cfg, buf, sizeof(buf), &rlen, &rseq) == -EBADMSG) rc = 0;
+out:
+    unlink(txn); unlink(cfg); unlink(can); rmdir(dir); return rc;
 }

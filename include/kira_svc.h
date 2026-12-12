@@ -25,6 +25,8 @@
 #define KIRA_SVC_DEFAULT_MAX_RESTARTS     5u
 #define KIRA_SVC_DEFAULT_STOP_TIMEOUT_MS  2000u
 #define KIRA_SVC_MAX_BACKOFF_SHIFT        31u
+#define KIRA_SVC_BURST_MAX                5u
+#define KIRA_SVC_BURST_WINDOW_MS          10000u
 
 typedef enum {
     KIRA_SVC_STOPPED = 0,
@@ -82,6 +84,11 @@ typedef struct {
 
     int                        last_exit_code;
     int                        last_term_signal;
+    uint32_t                   dep_mask, watchdog_ms;
+    uint64_t                   burst_ts[KIRA_SVC_BURST_MAX], last_ping_ms;
+    int                        listen_fd, pidfd;
+    uint8_t                    burst_len;
+    bool                       approved;
 } kira_svc_t;
 
 typedef struct {
@@ -92,6 +99,8 @@ typedef struct {
     uint64_t    total_reaps;
     uint64_t    total_restarts;
     uint64_t    total_stops;
+    uint32_t    lkg_generation;
+    bool        lkg_reached;
 } kira_svc_supervisor_t;
 
 /* Initializes a supervisor instance to a clean empty state. */
@@ -177,4 +186,11 @@ int kira_svc_stop_all(kira_svc_supervisor_t *sup, uint32_t timeout_ms);
 const char *kira_svc_state_str(kira_svc_state_t state);
 const char *kira_svc_policy_str(kira_svc_restart_policy_t policy);
 
+int kira_svc_topo_validate(const kira_svc_supervisor_t *sup);
+int kira_svc_burst_record(kira_svc_t *svc, uint64_t now_ms);
+int kira_svc_watchdog_ping(kira_svc_supervisor_t *sup, int idx, uint64_t now_ms, const char *lkg_path);
+int kira_svc_sock_bind(kira_svc_supervisor_t *sup, int idx, const char *sock_path);
+int kira_svc_sock_activate(kira_svc_supervisor_t *sup, int idx, int timeout_ms, char *env_out, size_t env_cap);
+int kira_svc_sock_rearm(kira_svc_supervisor_t *sup, int idx, const char *notify_msg);
+int kira_svc_w48_selftest(void);
 #endif /* KIRA_SVC_H */

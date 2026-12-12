@@ -55,6 +55,8 @@ static uint64_t kira_tcc_hash_record(const kira_tcc_audit_rec_t *rec) {
     h = kira_tcc_fnv1a_u32(h, rec->uid);
     h = kira_tcc_fnv1a_u32(h, rec->perm_mask);
     h = kira_tcc_fnv1a_u32(h, rec->event_type);
+    h = kira_tcc_fnv1a_u32(h, rec->overflow_policy);
+    h = kira_tcc_fnv1a_u32(h, rec->discarded_count);
     h = kira_tcc_fnv1a_bytes(h, (const uint8_t *)rec->app_id, KIRA_TCC_APP_ID_MAX);
     return kira_tcc_mix64(h);
 }
@@ -89,15 +91,26 @@ static int kira_tcc_find_grant(const kira_tcc_broker_t *b, uint32_t uid,
     return -1;
 }
 
+static int kira_tcc_ring_unconsumed_full(const kira_tcc_broker_t *b) {
+    return (b->audit_count == KIRA_TCC_AUDIT_RING &&
+            b->audit[(uint32_t)(b->audit_seq % KIRA_TCC_AUDIT_RING)].seq > b->consumed_seq);
+}
+
 static void kira_tcc_append_audit(kira_tcc_broker_t *b, uint32_t event_type,
                                   uint32_t uid, const char *app_id, size_t app_len,
                                   uint32_t perm_mask, uint64_t rev_gen,
                                   uint64_t expires_ms) {
+    if (event_type != KIRA_TCC_EVT_DISCARD_SENTINEL && kira_tcc_ring_unconsumed_full(b)) {
+        static const char k_sent[] = "kira.audit.discard";
+        kira_tcc_append_audit(b, KIRA_TCC_EVT_DISCARD_SENTINEL, 0u,
+                              k_sent, sizeof(k_sent) - 1u, 0u, b->global_rev_gen, 0u);
+    }
     uint64_t next_seq = b->audit_seq + 1u;
     uint32_t slot = (uint32_t)((next_seq - 1u) % KIRA_TCC_AUDIT_RING);
     kira_tcc_audit_rec_t *rec = &b->audit[slot];
 
     if (b->audit_count == KIRA_TCC_AUDIT_RING) {
+        if (rec->seq > b->consumed_seq) { b->discarded_count += 1u; }
         /* Overwriting oldest record; advance chain base to its hash */
         b->chain_base_hash = rec->hash;
     } else {
@@ -112,6 +125,8 @@ static void kira_tcc_append_audit(kira_tcc_broker_t *b, uint32_t event_type,
     rec->uid = uid;
     rec->perm_mask = perm_mask;
     rec->event_type = event_type;
+    rec->overflow_policy = b->overflow_policy;
+    rec->discarded_count = b->discarded_count;
     memcpy(rec->app_id, app_id, app_len);
     rec->app_id[app_len] = '\0';
     rec->hash = kira_tcc_hash_record(rec);
@@ -128,8 +143,40 @@ int kira_tcc_init(kira_tcc_broker_t *b) {
     b->global_rev_gen = 1u;
     b->chain_head_hash = KIRA_TCC_GENESIS_HASH;
     b->chain_base_hash = KIRA_TCC_GENESIS_HASH;
+    b->overflow_policy = KIRA_TCC_OVERFLOW_DISCARD_SENTINEL;
     b->initialized = 1u;
     return KIRA_TCC_OK;
+}
+
+int kira_tcc_set_overflow_policy(kira_tcc_broker_t *b, uint32_t policy) {
+    if (b == NULL || b->initialized != 1u || policy > KIRA_TCC_OVERFLOW_FAIL_DENY) { return KIRA_TCC_ERR_INVAL; }
+    b->overflow_policy = policy;
+    return KIRA_TCC_OK;
+}
+int kira_tcc_audit_consume(kira_tcc_broker_t *b, uint64_t up_to_seq) {
+    if (b == NULL || b->initialized != 1u) { return KIRA_TCC_ERR_INVAL; }
+    if (up_to_seq > b->audit_seq) { up_to_seq = b->audit_seq; }
+    if (up_to_seq > b->consumed_seq) { b->consumed_seq = up_to_seq; }
+    return KIRA_TCC_OK;
+}
+void kira_se_token_init(kira_se_token_t *tok, uint32_t uid, uint64_t initial_mask) {
+    if (tok == NULL) { return; }
+    tok->priv_removed = 0u;
+    tok->restricted_mask = initial_mask;
+    tok->uid = uid;
+    tok->generation = 1u;
+}
+int kira_se_token_drop_priv(kira_se_token_t *tok, uint64_t drop_mask) {
+    if (tok == NULL) { return KIRA_TCC_ERR_INVAL; }
+    tok->priv_removed |= drop_mask;
+    tok->restricted_mask &= ~tok->priv_removed;
+    tok->generation += 1u;
+    return KIRA_TCC_OK;
+}
+int kira_se_token_has_priv(const kira_se_token_t *tok, uint64_t priv_bit) {
+    return (tok != NULL && priv_bit != 0u &&
+            (tok->priv_removed & priv_bit) == 0u &&
+            (tok->restricted_mask & priv_bit) == priv_bit) ? 1 : 0;
 }
 
 int kira_tcc_grant(kira_tcc_broker_t *b, uint32_t uid, const char *app_id,
@@ -146,6 +193,9 @@ int kira_tcc_grant(kira_tcc_broker_t *b, uint32_t uid, const char *app_id,
     }
     if (perm_mask == 0u || (perm_mask & ~KIRA_TCC_PERM_ALL) != 0u) {
         return KIRA_TCC_ERR_INVAL;
+    }
+    if (b->overflow_policy == KIRA_TCC_OVERFLOW_FAIL_DENY && kira_tcc_ring_unconsumed_full(b)) {
+        return KIRA_TCC_ERR_AUDIT_FULL;
     }
 
     idx = kira_tcc_find_grant(b, uid, app_id, app_len);
@@ -439,5 +489,49 @@ int kira_tcc_audit_selftest(void) {
         return -23;
     }
 
+    return KIRA_TCC_OK;
+}
+
+int kira_tcc_audit_w48_selftest(void) {
+    kira_tcc_broker_t b;
+    kira_se_token_t tok;
+    uint64_t gen = 0u;
+    uint32_t i, sentinels = 0u;
+    /* 1. Red-Team Vector #2: RING_CAP + 64 flood -> DISCARD_SENTINEL + hash fold */
+    if (kira_tcc_init(&b) != KIRA_TCC_OK) { return -1; }
+    for (i = 0u; i < KIRA_TCC_AUDIT_RING + 64u; ++i) {
+        if (kira_tcc_grant(&b, 1001u, "org.kira.flood", KIRA_TCC_CAMERA, 0u, &gen) != KIRA_TCC_OK) { return -2; }
+    }
+    for (i = 0u; i < KIRA_TCC_AUDIT_RING; ++i) {
+        if (b.audit[i].event_type == KIRA_TCC_EVT_DISCARD_SENTINEL) { sentinels += 1u; }
+    }
+    if (sentinels == 0u || b.discarded_count == 0u || kira_tcc_verify_audit_chain(&b) != KIRA_TCC_OK) { return -3; }
+    b.audit[0].discarded_count ^= 1u;
+    if (kira_tcc_verify_audit_chain(&b) != KIRA_TCC_ERR_TAMPER) { return -4; }
+    b.audit[0].discarded_count ^= 1u;
+    /* 2. FAIL_DENY blocks grants on unconsumed wrap, NEVER blocks revoke */
+    if (kira_tcc_init(&b) != KIRA_TCC_OK ||
+        kira_tcc_set_overflow_policy(&b, KIRA_TCC_OVERFLOW_FAIL_DENY) != KIRA_TCC_OK) { return -5; }
+    for (i = 0u; i < KIRA_TCC_AUDIT_RING; ++i) {
+        if (kira_tcc_grant(&b, 1002u, "org.kira.deny", KIRA_TCC_MIC, 0u, &gen) != KIRA_TCC_OK) { return -6; }
+    }
+    for (i = 0u; i < KIRA_TCC_AUDIT_RING + 64u; ++i) {
+        if (kira_tcc_grant(&b, 1002u, "org.kira.deny", KIRA_TCC_SCREEN, 0u, &gen) != KIRA_TCC_ERR_AUDIT_FULL) { return -7; }
+    }
+    if (b.discarded_count != 0u || kira_tcc_verify_audit_chain(&b) != KIRA_TCC_OK) { return -8; }
+    if (kira_tcc_revoke(&b, 1002u, "org.kira.deny", KIRA_TCC_MIC) != KIRA_TCC_OK ||
+        kira_tcc_check(&b, 1002u, "org.kira.deny", KIRA_TCC_MIC, 100u, gen) != 0 ||
+        kira_tcc_verify_audit_chain(&b) != KIRA_TCC_OK) { return -9; }
+    if (kira_tcc_audit_consume(&b, b.audit_seq) != KIRA_TCC_OK ||
+        kira_tcc_grant(&b, 1002u, "org.kira.deny", KIRA_TCC_MIC, 0u, &gen) != KIRA_TCC_OK) { return -10; }
+    /* 3. Monotonic kira_se_token_t cannot re-escalate */
+    kira_se_token_init(&tok, 1000u, 0x0fULL);
+    if (kira_se_token_drop_priv(&tok, 0x05ULL) != KIRA_TCC_OK ||
+        tok.priv_removed != 0x05ULL || tok.restricted_mask != 0x0aULL ||
+        kira_se_token_has_priv(&tok, 0x01ULL) != 0 || kira_se_token_has_priv(&tok, 0x02ULL) != 1) { return -11; }
+    tok.restricted_mask |= 0x01ULL;
+    if (kira_se_token_has_priv(&tok, 0x01ULL) != 0 ||
+        kira_se_token_drop_priv(&tok, 0x00ULL) != KIRA_TCC_OK ||
+        (tok.restricted_mask & 0x01ULL) != 0u) { return -12; }
     return KIRA_TCC_OK;
 }

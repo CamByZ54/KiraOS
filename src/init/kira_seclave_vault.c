@@ -11,6 +11,17 @@ static void seclave_volatile_zero(void *ptr, size_t len) {
     }
 }
 
+int kira_seclave_ct_equal(const uint8_t *a, const uint8_t *b, size_t len) {
+    if ((a == NULL) || (b == NULL) || (len == 0u)) {
+        return 0;
+    }
+    volatile uint8_t diff = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        diff = (uint8_t)(diff | (uint8_t)(a[i] ^ b[i]));
+    }
+    return (diff == 0u) ? 1 : 0;
+}
+
 static int seclave_policy_valid(uint32_t policy) {
     return (policy == (uint32_t)KIRA_SECLAVE_WHEN_UNLOCKED) ||
            (policy == (uint32_t)KIRA_SECLAVE_AFTER_FIRST_UNLOCK) ||
@@ -334,12 +345,12 @@ int kira_seclave_vault_selftest(void) {
         goto cleanup;
     }
     if ((kira_seclave_vault_access_key(&v, h_unlocked, 1100ULL, out) != KIRA_SECLAVE_OK) ||
-        (memcmp(out, k_unlocked, KIRA_SECLAVE_KEY_LEN) != 0)) {
+        (!kira_seclave_ct_equal(out, k_unlocked, KIRA_SECLAVE_KEY_LEN))) {
         rc = -7;
         goto cleanup;
     }
     if ((kira_seclave_vault_access_key(&v, h_afu, 1100ULL, out) != KIRA_SECLAVE_OK) ||
-        (memcmp(out, k_afu, KIRA_SECLAVE_KEY_LEN) != 0)) {
+        (!kira_seclave_ct_equal(out, k_afu, KIRA_SECLAVE_KEY_LEN))) {
         rc = -8;
         goto cleanup;
     }
@@ -354,7 +365,7 @@ int kira_seclave_vault_selftest(void) {
         goto cleanup;
     }
     if ((kira_seclave_vault_access_key(&v, h_bio, 2000ULL, out) != KIRA_SECLAVE_OK) ||
-        (memcmp(out, k_bio, KIRA_SECLAVE_KEY_LEN) != 0)) {
+        (!kira_seclave_ct_equal(out, k_bio, KIRA_SECLAVE_KEY_LEN))) {
         rc = -11;
         goto cleanup;
     }
@@ -370,7 +381,7 @@ int kira_seclave_vault_selftest(void) {
         goto cleanup;
     }
     if ((kira_seclave_vault_access_key(&v, h_afu, 7100ULL, out) != KIRA_SECLAVE_OK) ||
-        (memcmp(out, k_afu, KIRA_SECLAVE_KEY_LEN) != 0)) {
+        (!kira_seclave_ct_equal(out, k_afu, KIRA_SECLAVE_KEY_LEN))) {
         rc = -14;
         goto cleanup;
     }
@@ -407,8 +418,14 @@ int kira_seclave_vault_selftest(void) {
         goto cleanup;
     }
     if ((kira_seclave_vault_access_key(&v, h_bio, 13100ULL, out) != KIRA_SECLAVE_OK) ||
-        (memcmp(out, k_bio, KIRA_SECLAVE_KEY_LEN) != 0)) {
+        (!kira_seclave_ct_equal(out, k_bio, KIRA_SECLAVE_KEY_LEN))) {
         rc = -21;
+        goto cleanup;
+    }
+
+    out[KIRA_SECLAVE_KEY_LEN - 1u] ^= 0x01u;
+    if (kira_seclave_ct_equal(out, k_bio, KIRA_SECLAVE_KEY_LEN) != 0) {
+        rc = -27;
         goto cleanup;
     }
 

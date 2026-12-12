@@ -58,4 +58,17 @@ void kira_fastlpc_close(kira_fastlpc_ring_t *ring);
 #define KIRA_UDS_FRAME_INTENT_APPROVAL 7U
 #endif
 
+
+/* N213 AF_UNIX SOCK_SEQPACKET listener + N223 thin 8-slot send-once reply port */
+#define KIRA_IPC_SENDONCE_SLOTS 8U
+typedef struct { int reply_fd; uint32_t gen; uint32_t nonce; uint8_t active; } kira_ipc_sendonce_slot_t;
+typedef struct { kira_ipc_sendonce_slot_t slots[KIRA_IPC_SENDONCE_SLOTS]; uint32_t next_gen; } kira_ipc_sendonce_table_t;
+typedef struct { uint8_t slot; uint32_t gen; uint32_t nonce; } kira_ipc_sendonce_cap_t;
+
+int kira_ipc_listen_seqpacket(const char *sock_path, int backlog);
+int kira_ipc_sendonce_mint(kira_ipc_sendonce_table_t *tbl, int reply_fd, kira_ipc_sendonce_cap_t *out_cap);
+int kira_ipc_sendonce_consume(kira_ipc_sendonce_table_t *tbl, const kira_ipc_sendonce_cap_t *cap, int *out_reply_fd);
+int kira_ipc_sendonce_dead_name(kira_ipc_sendonce_table_t *tbl, const kira_ipc_sendonce_cap_t *cap);
+int kira_ipc_w48_selftest(void);
+
 #endif

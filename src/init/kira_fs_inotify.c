@@ -3,11 +3,14 @@
 #include "kira_fs_inotify.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdalign.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,6 +67,20 @@ static kira_inotify_watch_t *kira_inotify_find_slot(kira_inotify_ctx_t *ctx, int
     return NULL;
 }
 
+bool kira_fs_inotify_w48_path_denied(const char *path) {
+    if (path == NULL) return true;
+    for (const char *p = path; *p != '\0'; ) {
+        while (*p == '/') ++p;
+        const char *seg = p;
+        while (*p != '\0' && *p != '/') ++p;
+        size_t len = (size_t)(p - seg);
+        if ((len == 4u && memcmp(seg, ".git", 4u) == 0) ||
+            (len == 12u && memcmp(seg, "node_modules", 12u) == 0) ||
+            (len == 6u && memcmp(seg, ".cache", 6u) == 0)) return true;
+    }
+    return false;
+}
+
 uint64_t kira_inotify_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -104,18 +121,28 @@ void kira_inotify_destroy(kira_inotify_ctx_t *ctx) {
     ctx->fd = -1;
 }
 
-int kira_inotify_add_watch(kira_inotify_ctx_t *ctx, const char *path, uint32_t mask) {
-    if (ctx == NULL || ctx->fd < 0 || path == NULL || path[0] == '\0') {
-        return -EINVAL;
-    }
+int kira_fs_inotify_w48_add_watch_safe(kira_inotify_ctx_t *ctx, const char *path,
+                                       uint32_t mask, uint32_t depth) {
+    if (ctx == NULL || ctx->fd < 0 || path == NULL || path[0] == '\0') return -EINVAL;
+    if (depth > KIRA_INOTIFY_W48_MAX_DEPTH) return -ERANGE;
+    if (ctx->watch_count >= KIRA_INOTIFY_W48_MAX_WATCHES) return -ENOSPC;
+    if (kira_fs_inotify_w48_path_denied(path)) return -EACCES;
 
     uint32_t effective_mask = (mask == 0u) ? KIRA_INOTIFY_EV_ALL : (mask & KIRA_INOTIFY_EV_ALL);
     uint32_t linux_mask = kira_inotify_to_linux_mask(effective_mask);
-    if (linux_mask == 0u) {
-        return -EINVAL;
-    }
+    if (linux_mask == 0u) return -EINVAL;
 
-    int wd = inotify_add_watch(ctx->fd, path, linux_mask);
+    struct stat lst, fst;
+    if (lstat(path, &lst) != 0) return -errno;
+    if (S_ISLNK(lst.st_mode)) return -ELOOP;
+    int dfd = openat(AT_FDCWD, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return -errno;
+    int frc = fstat(dfd, &fst), saved_errno = errno;
+    (void)close(dfd);
+    if (frc != 0) return -saved_errno;
+    if (fst.st_dev != lst.st_dev || fst.st_ino != lst.st_ino) return -ELOOP;
+
+    int wd = inotify_add_watch(ctx->fd, path, linux_mask | IN_DONT_FOLLOW);
     if (wd < 0) {
         return -errno;
     }
@@ -124,6 +151,8 @@ int kira_inotify_add_watch(kira_inotify_ctx_t *ctx, const char *path, uint32_t m
     kira_inotify_watch_t *existing = kira_inotify_find_slot(ctx, wd);
     if (existing != NULL) {
         existing->mask = effective_mask;
+        existing->dev = (uint64_t)fst.st_dev;
+        existing->ino = (uint64_t)fst.st_ino;
         kira_inotify_copy_str(existing->path, sizeof(existing->path), path);
         return wd;
     }
@@ -134,6 +163,8 @@ int kira_inotify_add_watch(kira_inotify_ctx_t *ctx, const char *path, uint32_t m
             ctx->watches[i].wd = wd;
             ctx->watches[i].mask = effective_mask;
             ctx->watches[i].active = true;
+            ctx->watches[i].dev = (uint64_t)fst.st_dev;
+            ctx->watches[i].ino = (uint64_t)fst.st_ino;
             kira_inotify_copy_str(ctx->watches[i].path, sizeof(ctx->watches[i].path), path);
             ctx->watch_count++;
             return wd;
@@ -143,6 +174,10 @@ int kira_inotify_add_watch(kira_inotify_ctx_t *ctx, const char *path, uint32_t m
     /* Registry full: remove the newly added kernel watch and return -ENOSPC. */
     (void)inotify_rm_watch(ctx->fd, wd);
     return -ENOSPC;
+}
+
+int kira_inotify_add_watch(kira_inotify_ctx_t *ctx, const char *path, uint32_t mask) {
+    return kira_fs_inotify_w48_add_watch_safe(ctx, path, mask, 0u);
 }
 
 int kira_inotify_rm_watch(kira_inotify_ctx_t *ctx, int wd) {
@@ -161,6 +196,8 @@ int kira_inotify_rm_watch(kira_inotify_ctx_t *ctx, int wd) {
     slot->active = false;
     slot->wd = -1;
     slot->mask = 0u;
+    slot->dev = 0u;
+    slot->ino = 0u;
     slot->path[0] = '\0';
     if (ctx->watch_count > 0u) {
         ctx->watch_count--;
@@ -189,6 +226,21 @@ size_t kira_inotify_watch_count(const kira_inotify_ctx_t *ctx) {
         return 0u;
     }
     return ctx->watch_count;
+}
+
+size_t kira_fs_inotify_w48_handle_overflow(kira_inotify_ctx_t *ctx,
+                                           kira_fs_inotify_evict_cb evict_cb) {
+    if (ctx == NULL) return 0u;
+    ctx->total_overflows++;
+    kira_fs_inotify_evict_cb cb = (evict_cb != NULL) ? evict_cb : ctx->overflow_evict_cb;
+    size_t evicted = 0u;
+    for (size_t i = 0; i < KIRA_INOTIFY_MAX_WATCHES; ++i) {
+        if (!ctx->watches[i].active) continue;
+        if (cb != NULL) cb(ctx->watches[i].dev, ctx->watches[i].ino);
+        evicted++;
+    }
+    ctx->total_evictions += (uint64_t)evicted;
+    return evicted;
 }
 
 int kira_inotify_poll(kira_inotify_ctx_t *ctx,
@@ -253,7 +305,7 @@ int kira_inotify_poll(kira_inotify_ctx_t *ctx,
             offset += step;
 
             if (raw->mask & IN_Q_OVERFLOW) {
-                ctx->total_overflows++;
+                (void)kira_fs_inotify_w48_handle_overflow(ctx, ctx->overflow_evict_cb);
             }
             if (raw->mask & IN_IGNORED) {
                 kira_inotify_watch_t *slot = kira_inotify_find_slot(ctx, raw->wd);
@@ -261,6 +313,8 @@ int kira_inotify_poll(kira_inotify_ctx_t *ctx,
                     slot->active = false;
                     slot->wd = -1;
                     slot->mask = 0u;
+                    slot->dev = 0u;
+                    slot->ino = 0u;
                     slot->path[0] = '\0';
                     if (ctx->watch_count > 0u) {
                         ctx->watch_count--;
@@ -277,7 +331,8 @@ int kira_inotify_poll(kira_inotify_ctx_t *ctx,
                 kira_inotify_ev_t *ev = &out_events[produced];
                 memset(ev, 0, sizeof(*ev));
                 ev->wd = raw->wd;
-                ev->mask = decoded_mask;
+                ev->mask = decoded_mask | KIRA_FS_TAINT_UNTRUSTED_FS;
+                ev->taint_flags = KIRA_FS_TAINT_UNTRUSTED_FS;
                 ev->cookie = raw->cookie;
                 ev->timestamp_ms = now_ms;
                 ev->coalesced_count = 1u;
@@ -341,6 +396,7 @@ size_t kira_inotify_coalesce(const kira_inotify_ev_t *in_events,
 
             if (same_target && within_window) {
                 prev->mask |= cur.mask;
+                prev->taint_flags |= cur.taint_flags;
                 if (cur.cookie != 0u) {
                     prev->cookie = cur.cookie;
                 }
@@ -376,13 +432,14 @@ size_t kira_inotify_mask_to_str(uint32_t mask, char *buf, size_t buf_size) {
         uint32_t    flag;
         const char *name;
     } table[] = {
-        { KIRA_INOTIFY_EV_CREATE,      "CREATE"      },
-        { KIRA_INOTIFY_EV_MODIFY,      "MODIFY"      },
-        { KIRA_INOTIFY_EV_DELETE,      "DELETE"      },
-        { KIRA_INOTIFY_EV_MOVED_FROM,  "MOVED_FROM"  },
-        { KIRA_INOTIFY_EV_MOVED_TO,    "MOVED_TO"    },
-        { KIRA_INOTIFY_EV_CLOSE_WRITE, "CLOSE_WRITE" },
-        { KIRA_INOTIFY_EV_ISDIR,       "ISDIR"       }
+        { KIRA_INOTIFY_EV_CREATE,      "CREATE"       },
+        { KIRA_INOTIFY_EV_MODIFY,      "MODIFY"       },
+        { KIRA_INOTIFY_EV_DELETE,      "DELETE"       },
+        { KIRA_INOTIFY_EV_MOVED_FROM,  "MOVED_FROM"   },
+        { KIRA_INOTIFY_EV_MOVED_TO,    "MOVED_TO"     },
+        { KIRA_INOTIFY_EV_CLOSE_WRITE, "CLOSE_WRITE"  },
+        { KIRA_INOTIFY_EV_ISDIR,       "ISDIR"        },
+        { KIRA_FS_TAINT_UNTRUSTED_FS,  "UNTRUSTED_FS" }
     };
 
     size_t pos = 0u;
@@ -410,4 +467,44 @@ size_t kira_inotify_mask_to_str(uint32_t mask, char *buf, size_t buf_size) {
         return strlen(buf);
     }
     return pos;
+}
+
+static void kira_fs_inotify_w48_evict_sink(uint64_t dev, uint64_t ino) { (void)dev; (void)ino; }
+
+int kira_fs_inotify_w48_selftest(void) {
+    char tmp_dir[] = "/tmp/kira_w48_inotify_XXXXXX";
+    if (mkdtemp(tmp_dir) == NULL) return -errno;
+    char link_path[KIRA_INOTIFY_PATH_MAX], file_path[KIRA_INOTIFY_PATH_MAX], deny_path[KIRA_INOTIFY_PATH_MAX];
+    (void)snprintf(link_path, sizeof(link_path), "%s/sym", tmp_dir);
+    (void)snprintf(file_path, sizeof(file_path), "%s/taint.txt", tmp_dir);
+    (void)snprintf(deny_path, sizeof(deny_path), "%s/node_modules", tmp_dir);
+
+    int rc = 0;
+    kira_inotify_ctx_t ctx;
+    if (kira_inotify_init(&ctx) != 0) { (void)rmdir(tmp_dir); return -EIO; }
+    if (symlink(tmp_dir, link_path) != 0 ||
+        kira_fs_inotify_w48_add_watch_safe(&ctx, link_path, KIRA_INOTIFY_EV_ALL, 0u) != -ELOOP) rc = -1;
+    else if (kira_fs_inotify_w48_add_watch_safe(&ctx, tmp_dir, KIRA_INOTIFY_EV_ALL, KIRA_INOTIFY_W48_MAX_DEPTH + 1u) != -ERANGE) rc = -2;
+    else if (!kira_fs_inotify_w48_path_denied("/ws/.git/HEAD") || !kira_fs_inotify_w48_path_denied("/ws/.cache/idx") ||
+             kira_fs_inotify_w48_add_watch_safe(&ctx, deny_path, KIRA_INOTIFY_EV_ALL, 0u) != -EACCES) rc = -3;
+    else {
+        ctx.watch_count = KIRA_INOTIFY_W48_MAX_WATCHES;
+        if (kira_fs_inotify_w48_add_watch_safe(&ctx, tmp_dir, KIRA_INOTIFY_EV_ALL, 0u) != -ENOSPC) rc = -4;
+        ctx.watch_count = 0u;
+    }
+    if (rc == 0) {
+        int wd = kira_fs_inotify_w48_add_watch_safe(&ctx, tmp_dir, KIRA_INOTIFY_EV_ALL, 12u);
+        int fd = (wd >= 0) ? open(file_path, O_CREAT | O_WRONLY | O_TRUNC, 0600) : -1;
+        if (fd >= 0) (void)close(fd);
+        kira_inotify_ev_t ev[4];
+        int n = (wd >= 0 && fd >= 0) ? kira_inotify_poll(&ctx, ev, 4u, 200) : -1;
+        if (n < 1 || (ev[0].taint_flags & KIRA_FS_TAINT_UNTRUSTED_FS) == 0u || (ev[0].mask & KIRA_FS_TAINT_UNTRUSTED_FS) == 0u) rc = -5;
+        else if (kira_fs_inotify_w48_handle_overflow(&ctx, kira_fs_inotify_w48_evict_sink) != 1u ||
+                 ctx.total_overflows != 1u || ctx.total_evictions != 1u) rc = -6;
+    }
+    kira_inotify_destroy(&ctx);
+    (void)unlink(file_path);
+    (void)unlink(link_path);
+    (void)rmdir(tmp_dir);
+    return rc;
 }

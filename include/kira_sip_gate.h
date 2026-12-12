@@ -203,6 +203,10 @@ bool kira_sip_ct_digest_eq(const uint8_t a[KIRA_SIP_DIGEST_LEN],
 
 /* Normalize an absolute path and check against SIP protected prefixes. */
 int kira_sip_normalize_path(const char *raw_path, char *out_buf, size_t out_cap);
+int kira_sip_validate_canonical_path(const char *raw_path,
+                                     size_t raw_len,
+                                     char *out_buf,
+                                     size_t out_cap);
 bool kira_sip_is_protected_path(const char *raw_path);
 
 /* AMFI entitlement & 32-byte fs-verity digest allowlist management. */
@@ -238,6 +242,7 @@ int kira_sip_drain_pending(kira_sip_gate_t *gate,
 
 /* Self-contained unit & adversarial selftest; returns 0 on PASS. */
 int kira_sip_gate_selftest(void);
+int kira_seclave_sip_w48_selftest(void);
 
 #ifdef __cplusplus
 }

@@ -6791,6 +6791,12 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("[kira-pkg] RFC-W47-T1 PASS (N200_appcert_sign=ok)\n");
+        extern int kira_dlc_w48_selftest(void);
+        if (kira_dlc_w48_selftest() != 0) {
+            fprintf(stderr, "[kira-pkg] SELFTEST FAIL: RFC-W48-DLC N221 selftest failed\n");
+            return 1;
+        }
+        printf("[kira-pkg] RFC-W48-DLC PASS (N221_dlc_antirollback=ok)\n");
         return run_selftest();
     }
 

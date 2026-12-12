@@ -12,6 +12,14 @@
 #define KIRA_VIS_REFAULT_HYST_MS  2000U
 #define KIRA_VIS_MAPS_MIN_INT_MS  1000U
 
+/* N228 PSI some avg10 basis-point thresholds (100 bp = 1.00%) & majflt backoff */
+#define KIRA_WS_PSI_PASS1_BP      500U
+#define KIRA_WS_PSI_PASS2_BP      1500U
+#define KIRA_WS_PSI_PASS3_BP      3000U
+#define KIRA_WS_PSI_PASS4_BP      5000U
+#define KIRA_WS_MAJFLT_HALF_THR   4U
+#define KIRA_WS_MAJFLT_SKIP_THR   16U
+
 typedef enum {
     KIRA_VIS_FOCUSED   = 0,
     KIRA_VIS_BG        = 1,
@@ -59,9 +67,15 @@ int kira_vis_shm_create_sealed(const char *name, size_t size_4k, int *out_fd, vo
 int kira_vis_read_vis_snapshot(const kira_vis_ledger_page_t *pg, kira_vis_slot_t *out,
                                size_t cap, size_t *out_n);
 int kira_vis_read_ai_phase(const kira_ai_phase_page_t *pg, kira_ai_phase_page_t *out);
+int kira_vis_parse_proc_stat_buf(const char *buf, uint64_t *out_starttime, uint64_t *out_majflt);
+int kira_vis_read_proc_stat(pid_t pid, uint64_t *out_starttime, uint64_t *out_majflt);
 int kira_vis_read_proc_starttime(pid_t pid, uint64_t *out_starttime);
+uint64_t kira_ws_pass_eval(uint32_t psi_avg10_bp, kira_vis_state_t vis_state,
+                           uint64_t rss_bytes, uint64_t ws_min_bytes,
+                           uint64_t majflt_delta, uint8_t *out_pass);
 int kira_vis_trim_pid_advise(int pidfd, pid_t pid, uint64_t expected_starttime,
                              uint64_t now_ms, const kira_vis_slot_t *slot,
                              kira_ai_phase_t ai_phase, uint64_t *out_bytes_advised);
 int kira_visitrim_selftest(void);
+int kira_visitrim_w48_selftest(void);
 #endif

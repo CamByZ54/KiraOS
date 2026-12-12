@@ -96,6 +96,8 @@ int kira_seclave_vault_access_key(const kira_seclave_vault_t *v,
 
 int kira_seclave_vault_zeroize(kira_seclave_vault_t *v);
 
+int kira_seclave_ct_equal(const uint8_t *a, const uint8_t *b, size_t len);
+
 int kira_seclave_vault_selftest(void);
 
 #ifdef __cplusplus

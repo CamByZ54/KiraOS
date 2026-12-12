@@ -1166,3 +1166,106 @@ void kira_fastlpc_close(kira_fastlpc_ring_t *ring) {
     ring->head = 0;
     ring->tail = 0;
 }
+
+/* N213 AF_UNIX SOCK_SEQPACKET listener + N223 thin 8-slot send-once reply port */
+int kira_ipc_listen_seqpacket(const char *sock_path, int backlog) {
+    if (!sock_path || !*sock_path) { errno = EINVAL; return -EINVAL; }
+    struct sockaddr_un addr;
+    if (init_unix_addr(&addr, sock_path) != 0) return -errno;
+    struct stat st;
+    if (lstat(addr.sun_path, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) { errno = ELOOP; return -ELOOP; }
+        if (!S_ISSOCK(st.st_mode)) { errno = EEXIST; return -EEXIST; }
+        if (unlink(addr.sun_path) != 0) return -errno;
+    } else if (errno != ENOENT) return -errno;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    (void)fchmod(fd, 0600);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { int e = errno; close(fd); errno = e; return -e; }
+    if (chmod(addr.sun_path, 0600) != 0 || listen(fd, backlog > 0 ? backlog : 16) != 0) {
+        int e = errno; close(fd); (void)unlink(addr.sun_path); errno = e; return -e;
+    }
+    return fd;
+}
+
+int kira_ipc_sendonce_mint(kira_ipc_sendonce_table_t *tbl, int reply_fd, kira_ipc_sendonce_cap_t *out_cap) {
+    if (!tbl || !out_cap || reply_fd < 0) { errno = EINVAL; return -EINVAL; }
+    for (uint8_t i = 0; i < KIRA_IPC_SENDONCE_SLOTS; i++) {
+        if (!tbl->slots[i].active) {
+            uint32_t gen = ++tbl->next_gen;
+            if (gen == 0u) gen = ++tbl->next_gen;
+            uint32_t nonce = (gen * 2654435761u) ^ (uint32_t)(monotonic_now_ns() & 0xFFFFFFFFu) ^ (uint32_t)reply_fd;
+            if (nonce == 0u) nonce = 1u;
+            tbl->slots[i] = (kira_ipc_sendonce_slot_t){ .reply_fd = reply_fd, .gen = gen, .nonce = nonce, .active = 1u };
+            *out_cap = (kira_ipc_sendonce_cap_t){ .slot = i, .gen = gen, .nonce = nonce };
+            return 0;
+        }
+    }
+    errno = ENOSPC; return -ENOSPC;
+}
+
+int kira_ipc_sendonce_consume(kira_ipc_sendonce_table_t *tbl, const kira_ipc_sendonce_cap_t *cap, int *out_reply_fd) {
+    if (out_reply_fd) *out_reply_fd = -1;
+    if (!tbl || !cap || !out_reply_fd || cap->slot >= KIRA_IPC_SENDONCE_SLOTS) { errno = EINVAL; return -EINVAL; }
+    kira_ipc_sendonce_slot_t *s = &tbl->slots[cap->slot];
+    if (!s->active) { int e = (s->gen != 0u && cap->gen <= s->gen) ? ESTALE : ENOENT; errno = e; return -e; }
+    if (s->gen != cap->gen || s->nonce != cap->nonce) { errno = ESTALE; return -ESTALE; }
+    *out_reply_fd = s->reply_fd;
+    s->reply_fd = -1; s->active = 0u; s->nonce = 0u;
+    return 0;
+}
+
+int kira_ipc_sendonce_dead_name(kira_ipc_sendonce_table_t *tbl, const kira_ipc_sendonce_cap_t *cap) {
+    if (!tbl) { errno = EINVAL; return -EINVAL; }
+    if (!cap) {
+        int cleaned = 0;
+        for (uint8_t i = 0; i < KIRA_IPC_SENDONCE_SLOTS; i++) {
+            kira_ipc_sendonce_slot_t *s = &tbl->slots[i];
+            if (s->active) {
+                if (s->reply_fd >= 0) close(s->reply_fd);
+                s->reply_fd = -1; s->active = 0u; s->nonce = 0u; cleaned++;
+            }
+        }
+        return cleaned;
+    }
+    if (cap->slot >= KIRA_IPC_SENDONCE_SLOTS) { errno = EINVAL; return -EINVAL; }
+    kira_ipc_sendonce_slot_t *s = &tbl->slots[cap->slot];
+    if (!s->active) { errno = ENOENT; return -ENOENT; }
+    if (s->gen != cap->gen || s->nonce != cap->nonce) { errno = ESTALE; return -ESTALE; }
+    if (s->reply_fd >= 0) close(s->reply_fd);
+    s->reply_fd = -1; s->active = 0u; s->nonce = 0u;
+    return 0;
+}
+
+int kira_ipc_w48_selftest(void) {
+    char sp[64], sym[64], buf[16];
+    snprintf(sp, sizeof(sp), "/tmp/kira_w48_%lu.sock", (unsigned long)getpid());
+    snprintf(sym, sizeof(sym), "/tmp/kira_w48_%lu.sym", (unsigned long)getpid());
+    (void)unlink(sp); (void)unlink(sym);
+    int rc = -1, lfd = -1, cfd = -1, sfd = -1, out_fd = -1;
+    if (symlink(sp, sym) == 0 && kira_ipc_listen_seqpacket(sym, 4) != -ELOOP) goto out;
+    (void)unlink(sym);
+    if ((lfd = kira_ipc_listen_seqpacket(sp, 4)) < 0) goto out;
+    struct sockaddr_un addr;
+    if (init_unix_addr(&addr, sp) != 0) goto out;
+    cfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (cfd < 0 || connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) goto out;
+    sfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+    if (sfd < 0 || send(cfd, "PING", 4, MSG_NOSIGNAL) != 4 || recv(sfd, buf, sizeof(buf), 0) != 4 || memcmp(buf, "PING", 4) != 0) goto out;
+    if (send(sfd, "PONG", 4, MSG_NOSIGNAL) != 4 || recv(cfd, buf, sizeof(buf), 0) != 4 || memcmp(buf, "PONG", 4) != 0) goto out;
+    kira_ipc_sendonce_table_t tbl = {0};
+    kira_ipc_sendonce_cap_t c1, c2, bad;
+    if (kira_ipc_sendonce_mint(&tbl, sfd, &c1) != 0 || kira_ipc_sendonce_consume(&tbl, &c1, &out_fd) != 0 || out_fd != sfd) goto out;
+    if (kira_ipc_sendonce_consume(&tbl, &c1, &out_fd) != -ESTALE || kira_ipc_sendonce_mint(&tbl, cfd, &c2) != 0) goto out;
+    bad = c2; bad.nonce ^= 1u;
+    if (kira_ipc_sendonce_consume(&tbl, &bad, &out_fd) != -ESTALE || kira_ipc_sendonce_dead_name(&tbl, &c2) != 0) goto out;
+    cfd = -1;
+    if (kira_ipc_sendonce_consume(&tbl, &c2, &out_fd) != -ESTALE) goto out;
+    rc = 0;
+out:
+    if (sfd >= 0) close(sfd);
+    if (cfd >= 0) close(cfd);
+    if (lfd >= 0) close(lfd);
+    (void)unlink(sp); (void)unlink(sym);
+    return rc;
+}

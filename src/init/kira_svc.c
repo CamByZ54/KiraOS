@@ -9,6 +9,13 @@
 #include "kira_svc.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
 #include <limits.h>
 #include <signal.h>
 #include <string.h>
@@ -176,13 +183,7 @@ static void transition_after_exit(kira_svc_t *svc, int status, uint64_t now_ms) 
         return;
     }
 
-    if (svc->restart_count < UINT32_MAX) {
-        svc->restart_count++;
-    }
-    svc->backoff_delay_ms = kira_svc_calc_backoff_ms(
-        svc->backoff_base_ms, svc->backoff_max_ms, svc->restart_count);
-    svc->next_restart_ms  = saturating_add_u64(now_ms, (uint64_t)svc->backoff_delay_ms);
-    svc->state            = KIRA_SVC_BACKOFF;
+    (void)kira_svc_burst_record(svc, now_ms);
 }
 
 void kira_svc_init(kira_svc_supervisor_t *sup) {
@@ -193,6 +194,7 @@ void kira_svc_init(kira_svc_supervisor_t *sup) {
     for (size_t i = 0; i < KIRA_SVC_MAX_SERVICES; i++) {
         sup->services[i].pid            = -1;
         sup->services[i].last_exit_code = -1;
+        sup->services[i].listen_fd = sup->services[i].pidfd = -1;
     }
 }
 
@@ -271,6 +273,7 @@ int kira_svc_register(kira_svc_supervisor_t *sup, const kira_svc_config_t *cfg) 
     tmp.pid            = -1;
     tmp.state          = KIRA_SVC_STOPPED;
     tmp.last_exit_code = -1;
+    tmp.listen_fd = tmp.pidfd = -1;
 
     rc = copy_str_checked(tmp.name, sizeof(tmp.name), cfg->name, true);
     if (rc != 0) {
@@ -373,7 +376,12 @@ static int start_service_internal(kira_svc_supervisor_t *sup, int idx, bool from
         /* Child process: isolate session/PGID, restore SIGPIPE, close FDs >= 3. */
         (void)setsid();
         (void)signal(SIGPIPE, SIG_DFL);
-        kira_svc_close_inherited_fds_from(3U);
+        if (svc->listen_fd >= 0) {
+            if (svc->listen_fd != 3) { (void)dup2(svc->listen_fd, 3); }
+            (void)fcntl(3, F_SETFD, 0);
+            (void)setenv("LISTEN_FDS", "1", 1);
+            kira_svc_close_inherited_fds_from(4U);
+        } else { kira_svc_close_inherited_fds_from(3U); }
         execv(svc->binary, exec_argv);
         _exit(127);
     }
@@ -592,4 +600,100 @@ const char *kira_svc_policy_str(kira_svc_restart_policy_t policy) {
         case KIRA_SVC_RESTART_ALWAYS:     return "ALWAYS";
     }
     return "UNKNOWN";
+}
+
+static kira_svc_t *svc_at(kira_svc_supervisor_t *sup, int idx) { return (sup && sup->count <= KIRA_SVC_MAX_SERVICES && idx >= 0 && (size_t)idx < sup->count) ? &sup->services[idx] : NULL; }
+static int topo_dfs(const kira_svc_supervisor_t *sup, uint32_t u, uint32_t *g, uint32_t *b) {
+    uint32_t bit = 1u << u;
+    if (*g & bit) return -ELOOP;
+    if (*b & bit) return 0;
+    *g |= bit;
+    for (uint32_t d = sup->services[u].dep_mask, v = 0; d; d >>= 1, v++) if (d & 1u) { int rc = (v >= sup->count) ? -EINVAL : topo_dfs(sup, v, g, b); if (rc) return rc; }
+    *g &= ~bit; *b |= bit; return 0;
+}
+int kira_svc_topo_validate(const kira_svc_supervisor_t *sup) {
+    if (!sup || sup->count > KIRA_SVC_MAX_SERVICES) return -EINVAL;
+    uint32_t g = 0, b = 0;
+    for (uint32_t u = 0; u < (uint32_t)sup->count; u++) if (!(b & (1u << u))) { int rc = topo_dfs(sup, u, &g, &b); if (rc) return rc; }
+    return 0;
+}
+int kira_svc_burst_record(kira_svc_t *svc, uint64_t now_ms) {
+    if (!svc) return -EINVAL;
+    uint8_t k = 0;
+    for (uint8_t i = 0; i < svc->burst_len && i < KIRA_SVC_BURST_MAX; i++) if (now_ms >= svc->burst_ts[i] && (now_ms - svc->burst_ts[i]) < KIRA_SVC_BURST_WINDOW_MS) svc->burst_ts[k++] = svc->burst_ts[i];
+    if ((svc->burst_len = k) >= KIRA_SVC_BURST_MAX) { svc->state = KIRA_SVC_FAILED; svc->backoff_delay_ms = 0; svc->next_restart_ms = 0; return -EAGAIN; }
+    svc->burst_ts[svc->burst_len++] = now_ms;
+    if (svc->restart_count < UINT32_MAX) svc->restart_count++;
+    svc->backoff_delay_ms = kira_svc_calc_backoff_ms(svc->backoff_base_ms, svc->backoff_max_ms, svc->restart_count);
+    svc->next_restart_ms = saturating_add_u64(now_ms, (uint64_t)svc->backoff_delay_ms); svc->state = KIRA_SVC_BACKOFF; return 0;
+}
+int kira_svc_watchdog_ping(kira_svc_supervisor_t *sup, int idx, uint64_t now_ms, const char *lkg_path) {
+    kira_svc_t *svc = svc_at(sup, idx);
+    if (!svc || svc->state != KIRA_SVC_RUNNING) return -EINVAL;
+    if (svc->watchdog_ms && svc->last_ping_ms && now_ms > svc->last_ping_ms && (now_ms - svc->last_ping_ms) > svc->watchdog_ms) { svc->state = KIRA_SVC_FAILED; return -ETIMEDOUT; }
+    svc->last_ping_ms = now_ms; bool ok = false;
+    for (size_t i = 0; i < sup->count; i++) if (sup->services[i].critical) { if (sup->services[i].state != KIRA_SVC_RUNNING || !sup->services[i].last_ping_ms) return 0; ok = true; }
+    if (ok && lkg_path && lkg_path[0]) {
+        char tmp[KIRA_SVC_PATH_MAX + 8]; int n = snprintf(tmp, sizeof(tmp), "%s.tmp", lkg_path), fd;
+        if (n < 0 || (size_t)n >= sizeof(tmp)) return -ENAMETOOLONG;
+        if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) < 0) return -errno;
+        ssize_t w = write(fd, "KIRA_PING LKG\n", 14); (void)close(fd);
+        if (w != 14 || rename(tmp, lkg_path) != 0) { (void)unlink(tmp); return -EIO; }
+    }
+    if (ok) { sup->lkg_reached = true; sup->lkg_generation++; }
+    return 0;
+}
+int kira_svc_sock_bind(kira_svc_supervisor_t *sup, int idx, const char *sock_path) {
+    kira_svc_t *svc = svc_at(sup, idx);
+    if (!svc || !sock_path || !sock_path[0]) return -EINVAL;
+    struct sockaddr_un a = { .sun_family = AF_UNIX }; size_t len = strlen(sock_path);
+    if (len >= sizeof(a.sun_path)) return -ENAMETOOLONG;
+    memcpy(a.sun_path, sock_path, len + 1);
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    (void)unlink(sock_path);
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 8) != 0) { int e = -errno; (void)close(fd); return e; }
+    if (svc->listen_fd >= 0) { (void)close(svc->listen_fd); }
+    svc->listen_fd = fd; return 0;
+}
+int kira_svc_sock_activate(kira_svc_supervisor_t *sup, int idx, int timeout_ms, char *env_out, size_t env_cap) {
+    kira_svc_t *svc = svc_at(sup, idx);
+    if (!svc || !svc->approved || svc->listen_fd < 0) return !svc ? -EINVAL : (!svc->approved ? -EACCES : -EBADF);
+    struct pollfd p = { .fd = svc->listen_fd, .events = POLLIN }; int pr = poll(&p, 1, timeout_ms);
+    if (pr <= 0 || !(p.revents & POLLIN)) return (pr < 0) ? -errno : 0;
+    if (env_out && env_cap) (void)snprintf(env_out, env_cap, "LISTEN_FDS=1\nLISTEN_PIDFDID=%u\n", (unsigned)(idx + 1));
+    return 1;
+}
+int kira_svc_sock_rearm(kira_svc_supervisor_t *sup, int idx, const char *notify_msg) {
+    kira_svc_t *svc = svc_at(sup, idx);
+    if (!svc || !notify_msg || strcmp(notify_msg, "STOPPING=1") != 0) return -EINVAL;
+    if (svc->pidfd >= 0) { struct pollfd p = { .fd = svc->pidfd, .events = POLLIN }; (void)poll(&p, 1, 0); (void)close(svc->pidfd); svc->pidfd = -1; }
+    svc->pid = -1; svc->state = KIRA_SVC_STOPPED; return (svc->listen_fd >= 0) ? 0 : -EBADF;
+}
+int kira_svc_w48_selftest(void) {
+    kira_svc_supervisor_t *s = calloc(1, sizeof(*s)); if (!s) return -ENOMEM;
+    kira_svc_init(s); int rc = 0, cfd = -1; char lkg[64], sp[64], env[64] = {0};
+    (void)snprintf(lkg, sizeof(lkg), "/tmp/kira_lkg_%ld", (long)getpid()); (void)snprintf(sp, sizeof(sp), "/tmp/kira_seq_%ld.sock", (long)getpid());
+    const char *nm[3] = { "A", "B", "C" };
+    for (int i = 0; i < 3; i++) { kira_svc_config_t cfg = { .name = nm[i], .binary = "/bin/true", .restart_policy = KIRA_SVC_RESTART_ON_FAILURE, .backoff_base_ms = 100u, .backoff_max_ms = 30000u }; if (kira_svc_register(s, &cfg) != i) { rc = -1; goto done; } }
+    s->services[0].dep_mask = 2u; s->services[1].dep_mask = 4u;
+    if (kira_svc_topo_validate(s) != 0 || ((s->services[2].dep_mask = 1u), kira_svc_topo_validate(s) != -ELOOP)) { rc = -2; goto done; }
+    s->services[2].dep_mask = 0u;
+    for (uint32_t k = 0; k < KIRA_SVC_BURST_MAX; k++) if (kira_svc_burst_record(&s->services[0], 1000u + k * 500u) != 0 || s->services[0].backoff_delay_ms != kira_svc_calc_backoff_ms(100u, 30000u, k + 1u)) { rc = -3; goto done; }
+    if (kira_svc_burst_record(&s->services[0], 4000u) != -EAGAIN || s->services[0].state != KIRA_SVC_FAILED || kira_svc_burst_record(&s->services[0], 12000u) != 0) { rc = -4; goto done; }
+    s->services[0].critical = true; s->services[0].state = KIRA_SVC_RUNNING; s->services[0].watchdog_ms = 5000u;
+    if (kira_svc_watchdog_ping(s, 0, 1000u, lkg) != 0 || !s->lkg_reached || access(lkg, F_OK) != 0 || kira_svc_watchdog_ping(s, 0, 7000u, lkg) != -ETIMEDOUT) { rc = -5; goto done; }
+    if (kira_svc_sock_bind(s, 1, sp) != 0 || kira_svc_sock_activate(s, 1, 0, env, sizeof(env)) != -EACCES) { rc = -6; goto done; }
+    s->services[1].approved = true; struct sockaddr_un a = { .sun_family = AF_UNIX }; memcpy(a.sun_path, sp, strlen(sp) + 1);
+    cfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (kira_svc_sock_activate(s, 1, 0, env, sizeof(env)) != 0 || cfd < 0 || connect(cfd, (struct sockaddr *)&a, sizeof(a)) != 0 || kira_svc_sock_activate(s, 1, 50, env, sizeof(env)) != 1 || !strstr(env, "LISTEN_FDS=1") || !strstr(env, "LISTEN_PIDFDID=")) { rc = -7; goto done; }
+#ifdef SYS_pidfd_open
+    s->services[1].pidfd = (int)syscall(SYS_pidfd_open, getpid(), 0);
+#endif
+    s->services[1].state = KIRA_SVC_RUNNING;
+    if (kira_svc_sock_rearm(s, 1, "STOPPING=1") != 0 || s->services[1].pidfd != -1 || s->services[1].state != KIRA_SVC_STOPPED || s->services[1].listen_fd < 0) rc = -8;
+done:
+    int fds[3] = { cfd, s->services[1].listen_fd, s->services[1].pidfd };
+    for (int i = 0; i < 3; i++) if (fds[i] >= 0) (void)close(fds[i]);
+    (void)unlink(lkg); (void)unlink(sp); free(s); return rc;
 }

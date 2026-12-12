@@ -5201,6 +5201,12 @@ static int cmd_selftest(void) {
         return 1;
     }
     printf("[kira-ctl] RFC-W47-T1 PASS (N207_keychain_passkey=ok)\n");
+    extern int kira_ipc_w48_selftest(void);
+    if (kira_ipc_w48_selftest() != 0) {
+        fprintf(stderr, "[kira-ctl] SELFTEST FAIL: RFC-W48-T1 N213/N223 ipc selftest failed\n");
+        return 1;
+    }
+    printf("[kira-ctl] RFC-W48-T1 PASS (N213_seqpacket=ok N223_sendonce=ok)\n");
 
     printf("[kira-ctl] SELFTEST PASS (status + security-audit + run-plan game.exe + doctor + hardware-telemetry + ota-status + ota-rollback + [::1] Host + RFC9112 headers + http_recv_deadline + token-ct + token-ws-reject + memzero + service-name + --json)\n");
     return 0;

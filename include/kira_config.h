@@ -73,4 +73,10 @@ int kira_config_parse_string(kira_config_t *cfg, const char *text);
 int kira_config_load(kira_config_t *cfg, const char *path);
 int kira_config_save(const kira_config_t *cfg, const char *path);
 
+/* Wave-48 N227: Crash-safe dirfd-pinned dual-seq CRC32C atomic persistence */
+int kira_config_w48_atomic_save(const char *path, const void *payload, size_t len, uint64_t seq);
+int kira_config_w48_recover_load(const char *path, void *out_buf, size_t out_cap,
+                                 size_t *out_len, uint64_t *out_seq);
+int kira_config_w48_selftest(void);
+
 #endif /* KIRA_CONFIG_H */

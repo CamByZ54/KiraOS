@@ -6,6 +6,22 @@ static uint32_t rotr32(uint32_t x, uint32_t n) {
     return (x >> n) | (x << (32u - n));
 }
 
+static int ks_ct_memcmp(const void *a, const void *b, size_t len) {
+    if (len == 0u) {
+        return 0;
+    }
+    if (a == NULL || b == NULL) {
+        return 1;
+    }
+    const volatile uint8_t *pa = (const volatile uint8_t *)a;
+    const volatile uint8_t *pb = (const volatile uint8_t *)b;
+    uint8_t diff = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        diff |= (uint8_t)(pa[i] ^ pb[i]);
+    }
+    return (int)diff;
+}
+
 static void sha256_transform(uint32_t st[8], const uint8_t blk[64]) {
     static const uint32_t k[64] = {
         0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -41,6 +57,7 @@ static void sha256_transform(uint32_t st[8], const uint8_t blk[64]) {
     }
     st[0] += a; st[1] += b; st[2] += c; st[3] += d;
     st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+    kira_keyseal_memzero(w, sizeof(w));
 }
 
 static void ks_sha256(const uint8_t *msg, size_t len, uint8_t out[32]) {
@@ -75,16 +92,21 @@ static void ks_sha256(const uint8_t *msg, size_t len, uint8_t out[32]) {
         out[i * 4u + 2u] = (uint8_t)(st[i] >> 8);
         out[i * 4u + 3u] = (uint8_t)(st[i]);
     }
+    kira_keyseal_memzero(st, sizeof(st));
+    kira_keyseal_memzero(blk, sizeof(blk));
 }
 
 void kira_keyseal_memzero(void *ptr, size_t len) {
-    if (ptr == NULL) {
+    if (ptr == NULL || len == 0u) {
         return;
     }
     volatile uint8_t *p = (volatile uint8_t *)ptr;
     for (size_t i = 0u; i < len; ++i) {
         p[i] = 0u;
     }
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : : "r"(ptr) : "memory");
+#endif
 }
 
 uint32_t kira_keyseal_hash_app_id(const char *app_id) {
@@ -122,6 +144,10 @@ static void compute_tag(const uint8_t mac_key[32],
                         uint8_t out_tag[32]) {
     uint8_t buf[32 + 16 + KIRA_KEYSEAL_SALT_LEN + KIRA_KEYSEAL_MAX_SECRET];
     size_t pos = 0u;
+    size_t ct_len = blob->secret_len;
+    if (ct_len > KIRA_KEYSEAL_MAX_SECRET) {
+        ct_len = KIRA_KEYSEAL_MAX_SECRET;
+    }
     memcpy(buf + pos, mac_key, 32u); pos += 32u;
     buf[pos++] = (uint8_t)(blob->magic >> 24);
     buf[pos++] = (uint8_t)(blob->magic >> 16);
@@ -140,7 +166,10 @@ static void compute_tag(const uint8_t mac_key[32],
     buf[pos++] = (uint8_t)(blob->flags >> 8);
     buf[pos++] = (uint8_t)(blob->flags);
     memcpy(buf + pos, blob->salt, KIRA_KEYSEAL_SALT_LEN); pos += KIRA_KEYSEAL_SALT_LEN;
-    memcpy(buf + pos, blob->ciphertext, blob->secret_len); pos += blob->secret_len;
+    if (ct_len > 0u) {
+        memcpy(buf + pos, blob->ciphertext, ct_len);
+        pos += ct_len;
+    }
     ks_sha256(buf, pos, out_tag);
     kira_keyseal_memzero(buf, sizeof(buf));
 }
@@ -207,8 +236,11 @@ kira_keyseal_err_t kira_keyseal_unseal(const uint8_t master_key[32],
                                        uint8_t *out_plain,
                                        size_t out_cap,
                                        size_t *out_len) {
-    if (master_key == NULL || caller_app_id == NULL || blob == NULL ||
-        out_plain == NULL || out_len == NULL) {
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
+    if (master_key == NULL || caller_app_id == NULL || caller_app_id[0] == '\0' ||
+        blob == NULL || out_plain == NULL || out_len == NULL) {
         return KIRA_KEYSEAL_ERR_INVALID;
     }
     if (blob->magic != KIRA_KEYSEAL_MAGIC ||
@@ -226,13 +258,10 @@ kira_keyseal_err_t kira_keyseal_unseal(const uint8_t master_key[32],
     derive_subkey(master_key, caller_uid, caller_hash, blob->salt, 0x01u, enc_key);
     derive_subkey(master_key, caller_uid, caller_hash, blob->salt, 0x02u, mac_key);
     compute_tag(mac_key, blob, expect_tag);
-    uint8_t diff = 0u;
-    for (size_t i = 0u; i < 32u; ++i) {
-        diff |= (uint8_t)(expect_tag[i] ^ blob->mac_tag[i]);
-    }
+    int diff = ks_ct_memcmp(expect_tag, blob->mac_tag, KIRA_KEYSEAL_TAG_LEN);
     kira_keyseal_memzero(mac_key, sizeof(mac_key));
     kira_keyseal_memzero(expect_tag, sizeof(expect_tag));
-    if (diff != 0u) {
+    if (diff != 0) {
         kira_keyseal_memzero(enc_key, sizeof(enc_key));
         return KIRA_KEYSEAL_ERR_AUTH_FAIL;
     }
@@ -245,30 +274,45 @@ kira_keyseal_err_t kira_keyseal_unseal(const uint8_t master_key[32],
 int kira_keyseal_selftest(void) {
     uint8_t master[32];
     uint8_t salt[KIRA_KEYSEAL_SALT_LEN];
+    uint8_t out[64];
+    kira_keyseal_blob_t blob;
+    size_t out_len = 0u;
+    int rc = 0;
+
+    memset(out, 0, sizeof(out));
+    memset(&blob, 0, sizeof(blob));
     for (size_t i = 0u; i < 32u; ++i) { master[i] = (uint8_t)(0xA5u ^ i); }
     for (size_t i = 0u; i < KIRA_KEYSEAL_SALT_LEN; ++i) { salt[i] = (uint8_t)(0x3Cu + i); }
     const char *secret = "kira-enclave-token-v1";
-    kira_keyseal_blob_t blob;
+
     if (kira_keyseal_seal(master, 1000u, "org.kiraos.shell", salt,
                           (const uint8_t *)secret, strlen(secret), &blob) != KIRA_KEYSEAL_OK) {
-        return -1;
+        rc = -1;
+        goto cleanup;
     }
-    uint8_t out[64];
-    size_t out_len = 0u;
     if (kira_keyseal_unseal(master, 1001u, "org.kiraos.shell", &blob, out, sizeof(out), &out_len) != KIRA_KEYSEAL_ERR_SCOPE_DENY) {
-        return -2;
+        rc = -2;
+        goto cleanup;
     }
     if (kira_keyseal_unseal(master, 1000u, "org.evil.app", &blob, out, sizeof(out), &out_len) != KIRA_KEYSEAL_ERR_SCOPE_DENY) {
-        return -3;
+        rc = -3;
+        goto cleanup;
     }
     if (kira_keyseal_unseal(master, 1000u, "org.kiraos.shell", &blob, out, sizeof(out), &out_len) != KIRA_KEYSEAL_OK ||
-        out_len != strlen(secret) || memcmp(out, secret, out_len) != 0) {
-        return -4;
+        out_len != strlen(secret) || ks_ct_memcmp(out, secret, out_len) != 0) {
+        rc = -4;
+        goto cleanup;
     }
     blob.ciphertext[0] ^= 0x01u;
     if (kira_keyseal_unseal(master, 1000u, "org.kiraos.shell", &blob, out, sizeof(out), &out_len) != KIRA_KEYSEAL_ERR_AUTH_FAIL) {
-        return -5;
+        rc = -5;
+        goto cleanup;
     }
+
+cleanup:
+    kira_keyseal_memzero(master, sizeof(master));
+    kira_keyseal_memzero(salt, sizeof(salt));
     kira_keyseal_memzero(out, sizeof(out));
-    return 0;
+    kira_keyseal_memzero(&blob, sizeof(blob));
+    return rc;
 }
