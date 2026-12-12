@@ -14,6 +14,8 @@ Do **NOT** split KiraOS into two competing projects. Build **one unified KiraOS*
    - Only activates when the host hardware exposes Intel VT-x/AMD-V + sufficient RAM/GPU (and VFIO/IOMMU where available).
    - Lets users attach and boot Windows, Linux, or Android ISOs/disks directly from KiraOS without bloating or slowing down Tier 1 machines.
 
+   - **Unified Game Runtime (Legal BYOG):** See `docs/GAME_RUNTIME_ARCHITECTURE.md`. Support 1-click Retro (`libretro`), Linux, Windows (`.exe`/`.msi`), and Android (`.apk`) runtimes on Tier 1 hardware, and optional open-source Switch/PS2/PS3/WiiU translation plugins on Tier 2 Vulkan hardware. Never bundle proprietary keys (`prod.keys`), firmware, or copyrighted ROMs.
+
 ## 2. Retired Rules (DO NOT ENFORCE ANYMORE)
 
 - **RETIRED:** The old `4.000 MiB` 6-binary ELF cap is **permanently dropped**. Optimize for real speed, low idle RAM, fast boot, and clean architecture—not arbitrary tiny-binary limits.
